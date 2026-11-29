@@ -79,6 +79,16 @@ static_assert(
 );
 
 /*
+ * Same guard as the RTL: its internal word has NB_IN + 2 bits, so with
+ * NB_OUT > NB_IN + 2 the upper output bits are X. ap_fixed would just
+ * sign-extend; the model rejects it so both sides accept the same set.
+ */
+static_assert(
+    NB_OUT <= NB_IN + 2,
+    "cast: NB_OUT > NB_IN + 2 is not supported (the RTL gives X in the upper bits)"
+);
+
+/*
  * Input fixed-point type.
  *
  * Default ap_fixed quantization/overflow is enough for the input type because

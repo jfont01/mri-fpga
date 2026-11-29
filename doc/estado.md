@@ -2,7 +2,7 @@
 
 *Parte de la bitácora de la tesis. Índice general: [bitacora.md](bitacora.md).*
 
-*Última actualización: 2026-11-21 (pase a la PC con Ubuntu: ver "Cómo retomar" abajo).* **Este es el archivo que se actualiza siempre**: cada vez que se cierra una tarea, una decisión o un resultado, se marca acá (y el detalle va al archivo de la sección que corresponda).
+*Última actualización: 2026-11-29 (de vuelta en la PC con Ubuntu; ver "Cómo retomar" abajo).* **Este es el archivo que se actualiza siempre**: cada vez que se cierra una tarea, una decisión o un resultado, se marca acá (y el detalle va al archivo de la sección que corresponda).
 
 Marcas: ✅ hecho y verificado · 🟡 estimado o provisorio (cuenta en papel, fantoma, NumPy ideal) · ⏳ pendiente · — no aplica.
 
@@ -16,7 +16,7 @@ Marcas: ✅ hecho y verificado · 🟡 estimado o provisorio (cuenta en papel, f
 
 **Próximos pasos, en orden:**
 1. Julián: `run_regression_synth` y `run_regression_impl` de `unfold` y `cordic_mag` (mirar en `unfold` los 8 DSP, si el acumulador entró en el DSP y el WNS de la etapa 4).
-2. Cerrar `wip/chicos/` (verificar y aplicar con el OK de Julián).
+2. Cerrar `wip/chicos/` (verificar y aplicar con el OK de Julián). *2026-11-29: verificado en un clon (cast 14/14, `unfold` 20/20 en gtest, sim y vm, `fft1d_r22sdf` 51/51 en sim y vm, 0 errores; la guarda corta donde tiene que cortar). ⏳ Falta el OK de Julián al diff de `cast.v` y aplicar el parche.*
 3. Relanzar el agente de la FFT 2D (o seguirlo en el chat); explicarle a Julián el diseño decisión por decisión; Julián sintetiza `corner_turn`.
 4. Recién después: modelo ciclo a ciclo de la `fft2d` con memoria, RTL y vm.
 5. En paralelo: datos reales (Julián baja mridata y pide fastMRI), H32 (rehacer §4.8–4.11 con convergente), la placa (medición 4b, v1).

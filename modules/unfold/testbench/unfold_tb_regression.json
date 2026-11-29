@@ -46,6 +46,11 @@
     { "name": "nbm24", "VEC_DIR": "testbench/vec/nbm24", "NB_M": 24, "GAP_PCT": 20, "GAP_SEED": 17,
       "vec_gen": { "seed": 17, "d": "rand", "parts": ["rand:50", "scaled:80", "sat:60", "ties:50"] } },
     { "name": "phantom", "VEC_DIR": "testbench/vec/phantom", "E2E": 1, "GAP_PCT": 20, "GAP_SEED": 18,
-      "vec_gen": { "seed": 18, "parts": ["phantom"], "rows": [175, 512, 0] } }
+      "vec_gen": { "seed": 18, "parts": ["phantom"], "rows": [175, 512, 0] } },
+    { "name": "small", "VEC_DIR": "testbench/vec/small", "NB_A": 8, "NB_U": 8, "L": 2, "NB_M": 12, "GAP_PCT": 25, "GAP_SEED": 24,
+      "vec_gen": { "seed": 24, "d": "rand", "d_junk": true, "parts": ["dsweep:4", "rand:60", "corner", "sat:40", "ties:40"],
+                   "faults": ["drop:2", "dup:2"] } },
+    { "name": "g0", "VEC_DIR": "testbench/vec/g0", "G": 0, "NB_D": 5, "GAP_PCT": 20, "GAP_SEED": 23,
+      "vec_gen": { "seed": 23, "d": "rand", "d_junk": true, "parts": ["dsweep:3", "sat:40", "ties:40", "corner"] } }
   ]
 }

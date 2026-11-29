@@ -13,6 +13,8 @@ Estado: **casi terminado**. Faltaba solo terminar de verificar la guarda en el n
   - **La trampa vieja** (NBF_OUT > NBF_IN) no da X como dice [08](../08_trampas.md): da **un valor equivocado sin avisar** (no corre a la izquierda), salvo que además NB_OUT > NB_IN + 2.
 - `NOTAS.md`: el detalle.
 
+**Verificado en la PC con Ubuntu (2026-11-29, clon de `8e05983` con los dos parches):** vectores de `unfold` regenerados idénticos a los del parche; `cast` sim 14/14 y vm 14/14; `unfold` gtest 20/20 (223 tests, 0 skipped), sim 20/20 y vm 20/20 (0 errores); `fft1d_r22sdf` sim **51/51** y vm **51/51**, 0 errores (el JSON tiene 51 casos: el "103" de arriba no coincide con el repo). La guarda corta en XSim (12,5 → 17,0: `VRFC 10-8279` con el mensaje) y deja pasar 12,5 → 14,0; el `static_assert` igual en g++. Parche único (los dos juntos, con los vectores binarios): `cast_guard_unfold_small_g0.patch`, en el scratchpad de la sesión. ⏳ Falta que Julián apruebe el diff de `cast.v`.
+
 **Cómo seguir:** en un clon del HEAD de `new-IT`, aplicar los dos parches (`git apply --check` primero; las `flist` de `cast` no van), correr `run_regression_vm --keep-going` completo en `fft1d_r22sdf` (103 casos) y en `unfold`, mostrarle a Julián el diff de `cast.v` y `cast.hpp` (está en `cast_guard.patch`, es corto) y aplicar si lo aprueba.
 
 ## 2. `fft2d_teoria/`: teoría del RTL de la FFT 2D + prueba de la URAM
