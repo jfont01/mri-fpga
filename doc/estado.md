@@ -2,34 +2,50 @@
 
 *Parte de la bitácora de la tesis. Índice general: [bitacora.md](bitacora.md).*
 
-*Última actualización: 2026-11-29 (de vuelta en la PC con Ubuntu; ver "Cómo retomar" abajo).* **Este es el archivo que se actualiza siempre**: cada vez que se cierra una tarea, una decisión o un resultado, se marca acá (y el detalle va al archivo de la sección que corresponda).
+*Última actualización: 2026-11-29 (pase a la PC con WSL2: ver "Cómo retomar" abajo).* **Este es el archivo que se actualiza siempre**: cada vez que se cierra una tarea, una decisión o un resultado, se marca acá (y el detalle va al archivo de la sección que corresponda).
 
 Marcas: ✅ hecho y verificado · 🟡 estimado o provisorio (cuenta en papel, fantoma, NumPy ideal) · ⏳ pendiente · — no aplica.
 
-## Cómo retomar (2026-11-21, de la PC con WSL2 a la de Ubuntu)
+## Cómo retomar (2026-11-29, de la PC con Ubuntu a la de WSL2)
 
-**Dónde quedó:** rama `new-IT`. D2 está cerrado en simulación: modelos C++ y RTL de `unfold` (un carril) y `cordic_mag` con gtest, sim y vm verdes (`a8f5fac`, `2c91b4b`, `ddf9b72`); faltan sus síntesis e implementaciones, que corre Julián. Decisiones de arquitectura propuestas por Claude y **pendientes de que Julián las confirme**: un carril por bloque con fases solapadas, y corner-turn in situ en las 64 URAM con 2 muestras por palabra ([02](02_arquitectura.md), estrategia 1; H33). Datasets reales investigados ([datasets_reales.md](datasets_reales.md)).
+**Dónde quedó:** rama `new-IT`, último commit `d91b596` (más este traspaso de la bitácora).
+- **D2 cerrado:** `unfold` y `cordic_mag` con modelo, RTL, regresión e **implementación a 200 MHz** (WNS +0,77 a +2,82 ns; [05 §5.6](05_verificacion.md)).
+- **Integrado:** casos `small` / `g0` de `unfold`, las dos guardas de `cast.v` (NB_OUT ≤ NB_IN + 2 y NBF_OUT ≤ NBF_IN, con auditoría), `run_xsim.tcl` con twiddles por etapa (`fft1d_r2sdf` vm 12/12), `enum` de `fft1d_r2`, `datasets/` en el `.gitignore`.
+- **H32 cerrado:** tablas de §4.8–4.11 rehechas con convergente; ninguna conclusión cambia.
+- **Datos reales arrancados:** acceso a fastMRI aprobado; plan acordado ([datasets_reales §9](datasets_reales.md)); bajando ~25 archivos de *brain val* en la PC con Ubuntu; primer número: σ ≈ 8 LSB en la virtual que decide → 16 bits de entrada alcanzarían (2 cortes). Traspaso: **[wip/datos_reales/README.md](wip/datos_reales/README.md)**.
 
-**Trabajo cortado a mitad**, traído en **[wip/README.md](wip/README.md)** (no estaba en el repo; nada revisado ni aplicado):
-1. `wip/chicos/`: casos `small` y `g0` del JSON de `unfold` y la guarda de `cast.v`, casi terminado; falta terminar el vm de `fft1d_r22sdf` con la guarda (iba 46 de 103, sin fallas) y mostrarle a Julián el diff.
-2. `wip/fft2d_teoria/`: teoría del RTL de la FFT 2D (scripts s1–s5 hechos, falta el borrador `diseno_fft2d.md`) y el módulo de prueba `corner_turn` para la síntesis de la URAM (sin empezar). Pedido para relanzarlo: `wip/prompts/fft2d_teoria.md`.
+**Lo que quedó corriendo en la PC con Ubuntu** (no está en el repo):
+- **El agente de la FFT 2D** (diseño F1, F2, … y el módulo `corner_turn` para sintetizar) en `/home/jfont/mri-fpga-wip/fft2d_teoria/` de la PC con Ubuntu, lanzado desde la sesión de Claude Code de esa PC. Si esa sesión se cierra, el agente se corta; su `NOTAS.md` permite retomarlo (pedido: [wip/prompts/fft2d_teoria.md](wip/prompts/fft2d_teoria.md)). Sus resultados se traen la próxima vez que se use la PC con Ubuntu (copiarlos a `doc/wip/fft2d_teoria/` y hacer `push`).
+- **La descarga** de *brain val* en `datasets/fastmri/` de esa PC.
 
-**Próximos pasos, en orden:**
-1. Julián: `run_regression_synth` y `run_regression_impl` de `unfold` y `cordic_mag` (mirar en `unfold` los 8 DSP, si el acumulador entró en el DSP y el WNS de la etapa 4).
-2. Cerrar `wip/chicos/` (verificar y aplicar con el OK de Julián). *2026-11-29: verificado en un clon (cast 14/14, `unfold` 20/20 en gtest, sim y vm, `fft1d_r22sdf` 51/51 en sim y vm, 0 errores; la guarda corta donde tiene que cortar). ⏳ Falta el OK de Julián al diff de `cast.v` y aplicar el parche.*
-3. Relanzar el agente de la FFT 2D (o seguirlo en el chat); explicarle a Julián el diseño decisión por decisión; Julián sintetiza `corner_turn`.
-4. Recién después: modelo ciclo a ciclo de la `fft2d` con memoria, RTL y vm.
-5. En paralelo: datos reales (Julián baja mridata y pide fastMRI), ~~H32~~ (hecho el 2026-11-29), la placa (medición 4b, v1).
+**Próximos pasos (en la PC con WSL2):**
+1. Bajar el mismo subconjunto (o copiarlo): [wip/datos_reales/README.md](wip/datos_reales/README.md).
+2. Estudio de ruido en los ~25 archivos → decisión de 16 o 18 bits de entrada (§4.4).
+3. Pasar los scripts de `wip/datos_reales/scripts/` a `model/` por parche, con el preprocesamiento completo (blanqueo, compresión a 8, *zero-padding*, Af = 2, normalización por bobina y Q1.15).
+4. Máscaras 801 / 384 con datos reales; después la cadena completa (mapas, λ, U'', g, SNR).
+5. Pendientes chicos: el vm de `fft1d_r2` (rutas de Windows en su JSON, de la época de MSYS); la revisión del diseño de la FFT 2D cuando vuelva el agente.
 
-**Prompt para el chat nuevo:**
+**Prompt para el chat nuevo (PC con WSL2):**
 
 ```
-Leé CLAUDE.md, doc/estado.md (sobre todo "Cómo retomar") y doc/wip/README.md.
-Venimos de la PC con WSL2 (2026-11-21). Hay trabajo de dos agentes que se cortó y está en doc/wip/.
-Empezá por revisar doc/wip/chicos/ (guarda de cast.v y casos small/g0 de unfold): verificalo en un
-clon del HEAD, terminá el vm de fft1d_r22sdf con la guarda y mostrame el diff de cast.v antes de aplicar.
-Después relanzá el agente de doc/wip/prompts/fft2d_teoria.md (ajustá las rutas a esta PC) y mientras
-tanto charlamos el corner-turn. Teoría antes que código; explicame todo en el chat.
+Leé CLAUDE.md, doc/estado.md (sobre todo "Cómo retomar"), doc/datasets_reales.md §9 y
+doc/wip/datos_reales/README.md. Venimos de la PC con Ubuntu (2026-11-29), último commit d91b596.
+
+Seguimos con los datos reales de fastMRI. Ya está acordado el plan (datasets_reales §9): brain
+multicoil val, ~25 archivos con >= 8 bobinas, sobremuestreo del RO mantenido (768 -> 1024),
+blanqueo + SVD a 8 virtuales, mapas RSS y de referencia, orden ruido -> mascaras -> cadena.
+Los links de fastMRI los tengo en el mail; los guardo en ~/fastmri_links/ (fuera del repo, no van a git).
+
+1. Antes que nada: cargá el entorno, chequeá git status y que el venv tenga h5py. Decime cuánto
+   espacio libre hay para datasets/fastmri/ (unos 20 GB).
+2. Bajá el subconjunto con doc/wip/datos_reales/scripts/fetch_fastmri_subset.py (los mismos cupos
+   que en Ubuntu: T2=8, FLAIR=8, T1=9) en segundo plano.
+3. Mientras baja: proponeme cómo pasar los scripts a model/ (nombres, qué hace cada uno, salidas)
+   y el estudio de ruido completo (sigma en LSB de las 8 virtuales por corte, contraste, equipo y
+   campo, con y sin sobremuestreo). Teoría antes que código; verificá en NumPy y explicame todo
+   en el chat. El código va por parche, verificado en una copia del repo en el scratchpad.
+
+Nada de placa. El agente de la FFT 2D quedó corriendo en la PC con Ubuntu: no lo relances acá.
 ```
 
 ## La cadena completa

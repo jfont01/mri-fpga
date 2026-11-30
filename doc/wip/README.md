@@ -1,3 +1,12 @@
+# Trabajo en curso entre las dos PC
+
+**Estado al 2026-11-29 (pase de la PC con Ubuntu a la de WSL2):**
+- §1 `chicos/`: **integrado** (`453a7fe`, más la segunda guarda de `cast` en `d91b596`). Queda `NOTAS.md` como registro del razonamiento (lo cita [08](../08_trampas.md)).
+- §2 `fft2d_teoria/`: el agente se **relanzó en la PC con Ubuntu** el 2026-11-29 y quedó corriendo en `/home/jfont/mri-fpga-wip/fft2d_teoria/` de esa PC. Lo de esta carpeta es lo del primer agente (scripts s1–s5).
+- §5 `datos_reales/` (nuevo): scripts y traspaso de los datos de fastMRI. Ver [datos_reales/README.md](datos_reales/README.md).
+
+---
+
 # Trabajo en curso que viene de la PC con WSL2 (2026-11-21)
 
 *Parte de la bitácora. Esta carpeta existe solo para pasar a la PC con Ubuntu el trabajo de dos agentes que se cortaron al cerrar la sesión en la PC con WSL2 (vivían en `/home/jfont/mri-fpga-wip/`, fuera del repo). **Nada de esto está revisado ni aplicado.** Cuando se integre, borrar la carpeta.*
@@ -41,3 +50,7 @@ Los dos scripts de NumPy del informe de datasets (`doc/datasets_reales.md`) y su
 ## 4. `prompts/`
 
 Los pedidos para relanzar los agentes en la PC con Ubuntu.
+
+## 5. `datos_reales/` (2026-11-29)
+
+Scripts de descarga por *streaming* y de inspección de fastMRI, el primer estudio (sobremuestreo y compresión a 8) y el `manifest` parcial de lo bajado en la PC con Ubuntu. Ver [datos_reales/README.md](datos_reales/README.md).
