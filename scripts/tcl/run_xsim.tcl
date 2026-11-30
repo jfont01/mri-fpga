@@ -101,12 +101,14 @@ foreach arg [lrange $argv 2 end] {
         if {[string match "*_TW_DIR" $key] && [file pathtype $value] ne "absolute"} {
             set value [file normalize [file join $module_dir $value]]
 
-            if {![file exists [file join $value "tw_re.mem"]]} {
-                fail "twiddle file not found: [file join $value tw_re.mem]"
-            }
-
-            if {![file exists [file join $value "tw_im.mem"]]} {
-                fail "twiddle file not found: [file join $value tw_im.mem]"
+            # Dos convenciones de nombres: una ROM por nucleo (tw_re.mem, R2^2SDF)
+            # o una por etapa (tw_s<k>_re.mem, R2SDF). Basta con una de las dos.
+            foreach part {re im} {
+                set f_one   [file join $value "tw_${part}.mem"]
+                set f_stage [file join $value "tw_s0_${part}.mem"]
+                if {![file exists $f_one] && ![file exists $f_stage]} {
+                    fail "twiddle file not found: $f_one (ni $f_stage)"
+                }
             }
         }
 

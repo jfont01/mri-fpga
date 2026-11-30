@@ -239,20 +239,24 @@ El k-space concentra la energía en pocas muestras, así que las primeras etapas
 
 **Resultados** (SNR de la imagen desplegada, dB):
 
+*Rehecha el 2026-11-29 (H32) con la `fft2d` en convergente (`ROUND_CONV = 1`, el default desde el 2026-11-15); entre paréntesis, la versión original en *half-up* (reproducida exacta con `ROUND_CONV = 0`, así que el estudio no cambió). Scripts: los mismos, con `fft2d_mask_study.CORE['ROUND_CONV']` fijado desde afuera.*
+
 | Máscaras (m1 / m2) | S1 / S2 | Normalización común | Por bobina | Margen p1 / p2 (por bobina) |
 |---|---|---|---|---|
-| 1023 / 511 (todas escalan, el default 1D) | 10 / 9 | 1,5 | 1,9 | — |
-| 784 / 511 (el 784 de la FFT 1D) | 3 / 9 | 35,7 | 37,7 | — |
-| 832 / 128 (lazy, θ = 1) | 3 / 1 | 50,00 | — | 0,1 / 1,5 (común) |
-| 641 / 384 | 3 / 2 | 49,98 | 51,88 | 4,3 / 1,9 |
-| **801 / 384 (propuesta)** | **4 / 2** | **49,12** | **51,03** | **6,5 / 7,9** |
+| 1023 / 511 (todas escalan, el default 1D) | 10 / 9 | 1,9 (1,5) | 2,7 (1,9) | — |
+| 784 / 511 (el 784 de la FFT 1D) | 3 / 9 | 35,8 (35,7) | 38,0 (37,7) | — |
+| 832 / 128 (lazy, θ = 1) | 3 / 1 | 50,01 (50,00) | satura (6 / 244) | 0,1 / 1,5 (común) |
+| 641 / 384 | 3 / 2 | 49,99 (49,98) | 51,89 (51,88) | 4,3 / 1,9 |
+| **801 / 384 (propuesta)** | **4 / 2** | **49,21** (49,12) | **51,12** (51,03) | **6,5 / 7,9** |
 | techo (a): solo cuantizar la entrada | | 50,33 | 52,22 | |
+
+Los márgenes y las saturaciones no cambian con el modo de redondeo (los picos son los mismos). Con convergente, las tres opciones que escalan poco (832, 641 y 801) ganan entre 0,01 y 0,09 dB; las que escalan casi todo (784 / 511 y 1023 / 511), donde el sesgo *half-up* se acumulaba en más etapas, ganan entre 0,09 y 0,77 dB. La propuesta 801 / 384 queda a 1,10 dB del techo, en vez de 1,19. El barrido exhaustivo ("menos de 0,03 dB", abajo) es *half-up* y no se rehízo.
 
 **Conclusiones (provisorias, con el fantoma):**
 - **Lo que decide es S1, S2 y el margen, no la ubicación.** Con el mismo S y sin saturar, la imagen cambia menos de 0,03 dB (barrido exhaustivo: 375 máscaras de la pasada 1 y 46 de la pasada 2). La aritmética de 20 bits cuesta ~0,02 dB y el almacenamiento en 16 bits ~0,3 dB; **el techo es la cuantización de la entrada**.
 - **Las máscaras de la FFT 1D no sirven para el 2D:** la completa deja la imagen en el ruido (1,5 dB) y el 784 con la pasada 2 completa da 35,7 dB.
 - **Normalizar por bobina da +1,9 dB gratis:** las bobinas débiles usan más bits. La ganancia g_l se compensa en U (U'[a, l] = U[a, l] / g_l), que ya precalcula el PS.
-- **Propuesta provisoria: m1 = 801 (etapas 0, 5, 8, 9), m2 = 384 (etapas 7, 8), normalización por bobina.** 51,0 dB con más de 6,5 dB de margen en las dos pasadas. Cuesta 0,85 dB frente a la opción sin margen (641/384), que con datos reales (ruido térmico de 30–40 dB) no se nota: con 20 dB entre ruido y cuantización, la pérdida total es de ~0,04 dB (§4.1).
+- **Propuesta provisoria: m1 = 801 (etapas 0, 5, 8, 9), m2 = 384 (etapas 7, 8), normalización por bobina.** 51,1 dB (convergente; 51,0 en *half-up*) con más de 6,5 dB de margen en las dos pasadas. Cuesta 0,77 dB (0,85 en *half-up*) frente a la opción sin margen (641/384), que con datos reales (ruido térmico de 30–40 dB) no se nota: con 20 dB entre ruido y cuantización, la pérdida total es de ~0,04 dB (§4.1).
 - **`SCALE_MASK` es un parámetro de síntesis**, no se puede cambiar por estudio. Por eso importa el margen, y la decisión final se toma con datos reales (fastMRI).
 - **Timing de N = 512** (2026-10-20, máscara completa): cierra con +0,192 ns, contra +0,903 ns de N = 1024 con 784. Camino crítico confirmado con `timing_summary_impl.rpt` (ver §5.6): la BF2I **escalada** de la unidad 2 (etapa 5) suma dos carry chains en serie, la suma y el `+BIAS` del redondeo, antes de la saturación y de la entrada A del DSP. La segunda cadena explica la diferencia: suma unos 0,82 ns, y la diferencia de WNS es de 0,71 ns.
   - **Corrección:** las máscaras propuestas **sí** escalan una BF2I que alimenta un DSP: 801 en 1024 escala la etapa 5 (unidad 2, M = 64) y 384 en 512 escala la etapa 7 (unidad 3, M = 8). Con 784 no pasa porque escala solo la etapa 4 (primera mariposa) y la unidad 4, que no tiene multiplicador. Hay que esperar un WNS del orden de +0,2 ns con las máscaras finales: cumple 200 MHz, pero sin el colchón de 0,9 ns. ⏳ Agregar casos de implementación con 801 (1024) y 384 (512).
@@ -266,22 +270,26 @@ El k-space concentra la energía en pocas muestras, así que las primeras etapas
 
   m̂[x, p + a·N/Af] = Σ_l U[x,p,a,l]·y_l = 2^(S−19) · Σ_l U'[x,p,a,l]·A_l,  U' = U / g_l.
 
-Con un exponente común por sesión, U'' = U'·2^−E con las componentes en [−1, 1): **m̂ = 2^(S−19+E) · Σ_l U''_l·A_l**. Verificado contra el camino del estudio de máscaras: error relativo 5,5·10⁻¹⁶, misma SNR (51,03 dB). Con el fantoma, E = 16 y el factor final es 2^3. El 1/g_l (relación 1,42 entre bobinas) y el 2^(S−19+E) no cuestan nada en hardware: el primero va en U'' (lo calcula el PS) y el segundo es un corrimiento.
+Con un exponente común por sesión, U'' = U'·2^−E con las componentes en [−1, 1): **m̂ = 2^(S−19+E) · Σ_l U''_l·A_l**. Verificado contra el camino del estudio de máscaras: error relativo 5,5·10⁻¹⁶, misma SNR (51,12 dB en convergente; 51,03 en *half-up*). Con el fantoma, E = 16 y el factor final es 2^3. El 1/g_l (relación 1,42 entre bobinas) y el 2^(S−19+E) no cuestan nada en hardware: el primero va en U'' (lo calcula el PS) y el segundo es un corrimiento.
 
 **(2) Formato de U''.** El máximo por posición plegada varía solo 5,6 dB (percentil 1 contra el máximo): **alcanza un E común por sesión**; un exponente por posición ganaría menos de un bit.
 
+*Rehecha el 2026-11-29 (H32) con la `fft2d` en convergente (`ROUND_CONV = 1`, el default desde el 2026-11-15); entre paréntesis, la versión original en *half-up* (reproducida exacta con `ROUND_CONV = 0`, así que el estudio no cambió). Scripts: los mismos, con `fft2d_mask_study.CORE['ROUND_CONV']` fijado desde afuera.*
+
 | NB_U | SNR imagen | Pérdida | SNR del error de U solo | Bits del acumulador usados / cota |
 |---|---|---|---|---|
-| 10 | 48,41 | 2,63 | 51,8 | 23 / 30 |
-| 12 | 50,82 | 0,22 | 63,9 | 25 / 32 |
-| 14 | 51,02 | 0,014 | 75,9 | 27 / 34 |
-| **16** | **51,03** | **0,001** | 88,0 | 29 / 36 |
-| 18 | 51,03 | 0,000 | 100,0 | 31 / 38 |
+| 10 | 48,46 (48,41) | 2,67 (2,63) | 51,8 | 23 / 30 |
+| 12 | 50,90 (50,82) | 0,22 | 63,9 | 25 / 32 |
+| 14 | 51,11 (51,02) | 0,014 | 75,9 | 27 / 34 |
+| **16** | **51,12** (51,03) | **0,001** | 88,0 | 29 / 36 |
+| 18 | 51,12 (51,03) | 0,000 | 100,0 | 31 / 38 |
+
+Las pérdidas no cambian con el modo de redondeo: el error de U'' es independiente del de la `fft2d`.
 
 El error de U solo sube 6,02 dB por bit, como tiene que ser. **Propuesta: NB_U = 16** (re + im en una palabra de 32 bits; entra en el puerto de 27 bits del DSP48E2 con A_l de 16 bits en el de 18). En memoria: Af·L·T = 8 388 608 complejos = **32 MiB**, leídos una vez por trama: **671 MB/s** a 20 fps.
 
 **(3) Acumulación.** Producto complejo de 16 × NB_U bits y suma de 8 bobinas: cota de peor caso **NB_U + 20 bits** (36 con NB_U = 16; los datos usan 29). Refinada el 2026-10-21: la cota exacta es NB_A + NB_U + 3 = **35 bits** (cada parte de un producto complejo es < 2^31 porque +2^15 no es representable; por 8 bobinas, < 2^34). *Corrección (2026-11-16, §4.13): vale para la parte real; la imaginaria, ur·ai + ui·ar, llega a **+2^31 exacto** con las cuatro en −2^15 (2^30 + 2^30), así que P_im llega a 2^34 y hacen falta **36 bits**: la cota original NB_U + 20 era la correcta. Es un caso de esquina (U'' y A en −2^15 − j2^15 en las 8 bobinas), pero el hardware lo tiene que soportar.* Entra con margen en el acumulador de 48 bits del DSP48E2. La suma en enteros es exacta, así que **el resultado no depende del orden de las bobinas** (verificado: natural, inverso y permutado, idénticos): el modelo del MAC se puede escribir sin haber elegido la memoria.
-- Si la suma parcial se guarda redondeada (acumular bobina por bobina con el acumulador en memoria), con punto binario fijo para la cota y sin saturación **sigue sin depender del orden**: redondear a una grilla conmuta con sumar múltiplos de la grilla. Lo que cuesta es precisión: W = 20 bits pierde 1,83 dB, **W = 24 pierde 0,011 dB**, W = 28 nada. Ese acumulador (Af·T complejos de 24–32 bits) es un dato para el paso 6.
+- Si la suma parcial se guarda redondeada (acumular bobina por bobina con el acumulador en memoria), con punto binario fijo para la cota y sin saturación **sigue sin depender del orden**: redondear a una grilla conmuta con sumar múltiplos de la grilla. Lo que cuesta es precisión: W = 20 bits pierde 1,85 dB (1,83 en *half-up*), **W = 24 pierde 0,011 dB**, W = 28 nada (convergente, 2026-11-29). Ese acumulador (Af·T complejos de 24–32 bits) es un dato para el paso 6.
 - Corrección: antes había dicho que redondear las sumas parciales haría depender el resultado del orden. Los números muestran que no, mientras no sature.
 
 **⚠ Válido para el fantoma.** Sus mapas son lisos y nunca se anulan: cond(SᴴS) entre 2,6 y 5,8, g-factor medio 1,24 y máximo 1,41. Con mapas reales (ESPIRiT, que se anulan fuera del objeto) U puede crecer mucho donde SᴴS está mal condicionada: hará falta regularización (Tikhonov, Paul & Mathew cap. 2) o enmascarar, y repetir E y NB_U con fastMRI.
@@ -314,14 +322,16 @@ El error de U solo sube 6,02 dB por bit, como tiene que ser. **Propuesta: NB_U =
 - 25 % de las posiciones tienen los dos píxeles plegados afuera, 58 % uno adentro y uno afuera, y 16,6 % los dos adentro. **Sin regularizar, L D Lᴴ es válida solo en el 16,6 %**: en el resto d = 0 y se divide por cero.
 - Con Tikhonov, λ = μ·(mediana de diag SᴴS, que vale 1 con mapas normalizados), queda U_λ·S = I − λ(SᴴS + λI)⁻¹ (verificado a 10⁻¹⁵): el sesgo relativo es del orden de λ / d_min.
 
+*Rehecha el 2026-11-29 (H32) con la `fft2d` en convergente (`ROUND_CONV = 1`, el default desde el 2026-11-15); entre paréntesis, la versión original en *half-up* (reproducida exacta con `ROUND_CONV = 0`, así que el estudio no cambió). Scripts: los mismos, con `fft2d_mask_study.CORE['ROUND_CONV']` fijado desde afuera.*
+
 | μ | SNR adentro del soporte | E |
 |---|---|---|
-| 10⁻⁶ | 54,78 dB | 15 |
-| 10⁻⁴ | 54,76 dB | 15 |
-| 10⁻³ | 53,53 dB | 15 |
-| 10⁻² | 39,50 dB | 15 |
+| 10⁻⁶ | 54,94 dB (54,78) | 15 |
+| 10⁻⁴ | 54,92 dB (54,76) | 15 |
+| 10⁻³ | 53,64 dB (53,53) | 15 |
+| 10⁻² | 39,51 dB (39,50) | 15 |
 
-- Referencia con mapas completos: 53,92 dB adentro. Enmascarar **mejora** (afuera m̂ = 0 exacto y desaparece el aliasing que venía de afuera), y con mapas normalizados el rango de U no explota.
+- Referencia con mapas completos: 54,03 dB adentro (53,92 en *half-up*). Enmascarar **mejora** (afuera m̂ = 0 exacto y desaparece el aliasing que venía de afuera), y con mapas normalizados el rango de U no explota.
 - **Propuesta: λ = 10⁻⁴·escala siempre** (λ > 0 hace que no haya divisiones por cero en ningún caso).
 - ⚠ El fantoma no tiene ruido: con datos reales λ también regula la amplificación de ruido (g-factor). Elegirlo con fastMRI.
 
@@ -355,22 +365,24 @@ El error de U solo sube 6,02 dB por bit, como tiene que ser. **Propuesta: NB_U =
 - Residuo angular ≤ |v|·(1 − cos(atan 2^−(n−1))) ≈ |v|·2^−(2n−1): 1 LSB a fondo de escala con n = 8, 0,008 LSB con n = 12.
 - Cada corrimiento trunca: el error crece con n y baja con G.
 
+*Rehecha el 2026-11-29 (H32) con la `fft2d` en convergente (`ROUND_CONV = 1`, el default desde el 2026-11-15); entre paréntesis, la versión original en *half-up* (reproducida exacta con `ROUND_CONV = 0`, así que el estudio no cambió). Scripts: los mismos, con `fft2d_mask_study.CORE['ROUND_CONV']` fijado desde afuera.*
+
 | n | G | Error máx (LSB) | rms | Media | SNR imagen |
 |---|---|---|---|---|---|
-| 8 | 0 | 7,17 | 2,38 | +1,31 | 51,47 |
-| 8 | 4 | 1,37 | 0,34 | +0,01 | 51,97 |
-| 10 | 4 | 1,00 | 0,33 | +0,14 | 51,95 |
-| 10 | 5 | 0,73 | 0,30 | +0,06 | 51,97 |
-| **12** | **5** | **0,81** | **0,31** | +0,09 | **51,96** |
-| 16 | 0 | 15,17 | 7,35 | +5,69 | 50,34 |
+| 8 | 0 | 7,16 (7,17) | 2,38 | +1,31 | 51,51 (51,47) |
+| 8 | 4 | 1,37 | 0,34 | +0,01 | 52,01 (51,97) |
+| 10 | 4 | 1,01 (1,00) | 0,33 | +0,14 | 51,99 (51,95) |
+| 10 | 5 | 0,74 (0,73) | 0,30 | +0,06 | 52,01 (51,97) |
+| **12** | **5** | **0,80** (0,81) | **0,31** | +0,09 | **52,01** (51,96) |
+| 16 | 0 | 15,17 | 7,36 (7,35) | +5,69 | 50,37 (50,34) |
 
-Referencias: |m̂| exacta 51,99 dB; el redondeo ideal a u16 tiene rms 0,289 LSB.
+Referencias: |m̂| exacta 52,03 dB (51,99 en *half-up*); el redondeo ideal a u16 tiene rms 0,289 LSB. El error del CORDIC (máx, rms y media) casi no cambia: lo que sube 0,04 dB es la imagen que entra.
 
-*Reproducibilidad (2026-11-17, H32):* la tabla es con la `fft2d` en *half-up*. Desde el 2026-11-15 `mac_output_study.py` hereda `ROUND_CONV = 1` y da otros números (n = 12, G = 5: máx 0,80, rms 0,309, media +0,093, SNR 52,01 dB; |m̂| exacta 52,03 y m̂ complejo 51,12 dB). Con `ROUND_CONV = 0` inyectado en `fft2d_mask_study.CORE` reproduce la tabla exacta (verificado antes y después del parche de D2 a `mac_cordic_fxp.py`).
+*Reproducibilidad (2026-11-17, H32; resuelto el 2026-11-29: la tabla de arriba ya está en convergente):* la tabla original era con la `fft2d` en *half-up*. Desde el 2026-11-15 `mac_output_study.py` hereda `ROUND_CONV = 1` y da otros números (n = 12, G = 5: máx 0,80, rms 0,309, media +0,093, SNR 52,01 dB; |m̂| exacta 52,03 y m̂ complejo 51,12 dB). Con `ROUND_CONV = 0` inyectado en `fft2d_mask_study.CORE` reproduce la tabla exacta (verificado antes y después del parche de D2 a `mac_cordic_fxp.py`).
 
 **Propuesta: n = 12, G = 5** (error < 1 LSB, residuo angular despreciable aun a fondo de escala), M de 22 bits y unos 24 sumadores de ~23 bits.
 
-**La magnitud sube la SNR** de 51,03 dB (m̂ complejo) a 51,99 dB: con un objeto real, descarta la componente del error en cuadratura, donde |m| ≫ ruido. En el fondo (m = 0) queda |ruido| ≈ 30 LSB de u16 (distribución de Rayleigh), así que la salida de 16 bits resuelve el piso de ruido.
+**La magnitud sube la SNR** de 51,12 dB (m̂ complejo) a 52,03 dB (51,03 → 51,99 en *half-up*): con un objeto real, descarta la componente del error en cuadratura, donde |m| ≫ ruido. En el fondo (m = 0) queda |ruido| ≈ 30 LSB de u16 (distribución de Rayleigh), así que la salida de 16 bits resuelve el piso de ruido.
 
 **La imagen sale en el orden del stream** (bit-reversed en x y en p). Para mostrarla hay que reordenar: en el PS o con direcciones en el escritor (el *scatter* bit-reversed le pega a la eficiencia de las ráfagas en DDR). Es del paso 6.
 

@@ -38,3 +38,5 @@ track.*/
 *.dcp
 *.flist
 *.tar.gz
+# Datos de MRI (fastMRI, mridata, ...): no se versionan (acuerdo de uso y tamano)
+datasets/

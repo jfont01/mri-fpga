@@ -264,6 +264,21 @@ gen_unit[2].u_bf2i/r_addr_reg[1]     (fan-out 42, 0,501 ns)
   3. Registro en fábrica entre la mariposa y el DSP: evita el setup de 0,522 ns de la entrada A, pero suma un ciclo por unidad.
   4. (Idea, sin verificar en síntesis) Fusionar el `+BIAS` del redondeo en el sumador de la mariposa cuando escala (drop = 1): ⌊(a+b+1)/2⌋ usa el *carry-in* de la misma cadena y es bit-exacto. Para la resta no sale gratis: a − b + 1 = a + ~b + 2 necesita dos acarreos, así que haría falta un sumador ternario o reordenar. Si solo se arregla la suma, la resta sigue siendo crítica.
 
+#### D2: `unfold` y `cordic_mag` (2026-11-29, corridos por Julián en la PC con Ubuntu) ✅
+
+`run_regression_synth` + `run_regression_impl`, 200 MHz, `xck26-sfvc784-2LV-c`, arneses con entrada serializada (H34):
+
+| Caso | WNS (ns) | Fmax (MHz) | LUT | FF | CARRY8 | DSP | Camino crítico |
+|---|---|---|---|---|---|---|---|
+| `unfold` `def_l8_af2` (*half-up*) | +1,032 | 252 | 491 | 320 | 12 | 8 | salida del DSP (acumulador P) → etapa 4: redondeo (3 CARRY8) + saturación → CE de `r_m` (3,66 ns, 9 niveles) |
+| `unfold` `def_l8_af2_conv` | +0,768 | 236 | 596 | 330 | 12 | 8 | el mismo, con el empate al par (3,81 ns) |
+| `cordic_mag` `n12_g5` (*half-up*) | +2,824 | 460 | 500 | 635 | 78 | 0 | registro del arnés → valor absoluto (3 CARRY8) |
+| `cordic_mag` `n12_g5_conv` | +2,743 | 443 | 499 | 638 | 78 | 0 | — |
+
+- **El acumulador entró en el DSP:** la fuente del camino crítico es `r_p_re30/DSP_OUTPUT_INST`, o sea el registro P del DSP48E2. 8 DSP = 4 acumuladores (re e im de cada a) × 2 DSP (un producto en cada uno, el segundo suma el primero por la cascada y acumula en P), como se estimó en [diseño D2](diseno_unfold_cordic.md) §4.2.
+- **La etapa 4 de `unfold` cierra con 0,77 ns de margen aun en convergente:** no hace falta partirla en dos (era el riesgo de P3).
+- **`cordic_mag`:** 78 CARRY8 ≈ 12 iteraciones × 2 sumadores de 23 bits + valor absoluto y salida; FF ≈ 14 etapas × (23 + 23 + 1). Sobra margen (Fmax 443–460 MHz).
+
 ### 5.7 Modelo de la FFT 2D (`modules/fft2d/`, paso 5b, 2026-10-20) ✅ sandbox
 
 - **`cpp/fft2d.hpp`**: `fft2d_model`, un `rtl::Module` con dos `fft1d_r22sdf_model` adentro (`Params` por instancia, §5.1), dos buffers alternados de N2 × N1 complejos (memoria ideal: un puerto de escritura, uno de lectura con salida registrada, *read-first*) y `o_last` por bobina. `fft2d::Params` = `pass1` + `pass2`; los defaults son los de producción (1024 × 512, 801 / 384, `INVERSE = 1`, `CMUL_PIPE = 1`, 20/18/16) y se cambian con `FFT2D_*`.

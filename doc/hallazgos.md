@@ -30,7 +30,7 @@ Shepp-Logan 64 / 256 / 512: 47,6 / 36,5 / 30,7 dB. Por Parseval la energía de s
 
 **H6. En 2D lo que decide es cuántas etapas dividen y el margen, no cuáles** (2026-10-18)
 Barrido exhaustivo con el fantoma (375 máscaras de la pasada 1, 46 de la 2): con el mismo S y sin saturar, la imagen cambia menos de 0,03 dB. Normalizar cada bobina a su propio pico da +1,9 dB gratis (la ganancia se compensa en U).
-*Consecuencia:* máscaras provisorias 801 / 384 (51,03 dB, ≥ 6,5 dB de margen), normalización por bobina. ⏳ Validar con datos reales. *Detalle:* [04 §4.8](04_precision.md).
+*Consecuencia:* máscaras provisorias 801 / 384 (51,12 dB con convergente, 51,03 en *half-up*; ≥ 6,5 dB de margen), normalización por bobina. ⏳ Validar con datos reales. *Detalle:* [04 §4.8](04_precision.md).
 
 **H7. Entre pasadas se sabe exacto qué hay, y dividir al principio de cada pasada lo hace seguro** (2026-10-25)
 Después de cada pasada de la ida y vuelta, el contenido es una FFT conocida por una potencia de 2, así que se puede calcular el mínimo de divisiones en cada frontera. Con las divisiones al principio, el pico de cualquier etapa interna queda acotado por el de la entrada o el de la salida de la pasada (demostrado y verificado en float y bit a bit); dividir al final satura.
@@ -134,7 +134,7 @@ Donde los mapas se anulan, SᴴS es singular. Con Tikhonov λ = 10⁻⁴ no hay 
 *Consecuencia:* λ > 0 siempre (⏳ elegir el valor con datos reales). *Detalle:* [04 §4.10](04_precision.md), [teoria_sense §4](teoria_sense.md).
 
 **H26. La magnitud mejora la SNR, y el CORDIC con n = 12 y 5 bits de guarda la calcula con menos de 1 LSB de error** (2026-10-21)
-De 51,03 dB (complejo) a 51,99 dB (magnitud): se descarta la parte del error en cuadratura. Más iteraciones sin bits de guarda empeoran (n = 16 sin guarda: 15 LSB).
+De 51,12 dB (complejo) a 52,03 dB (magnitud), con convergente (51,03 → 51,99 en *half-up*): se descarta la parte del error en cuadratura. Más iteraciones sin bits de guarda empeoran (n = 16 sin guarda: 15 LSB).
 *Detalle:* [04 §4.11](04_precision.md), [teoria_cordic](teoria_cordic.md).
 
 **H31. La parte imaginaria del MAC llega a 2^34: el acumulador necesita 36 bits, no 35** (2026-11-16)
@@ -161,5 +161,5 @@ Con `-O2`, `aarch64-none-elf-g++` (GCC 13.3, Vitis 2024.2) junta `a*b + c` en `f
 
 **H32. Los estudios del fantoma ya no reproducen sus tablas: heredan `ROUND_CONV = 1`** (2026-11-17)
 `fft2d_mask_study.py` arma la `fft2d` con `CORE`, que no fija `ROUND_CONV`, así que desde que el default pasó a 1 (2026-11-15) `fft2d_mask_study`, `mac_unfold_study` y `mac_output_study` corren con redondeo convergente, y sus tablas de §4.8–4.11 son *half-up*. Se vio al verificar el parche de D2: `mac_output_study.py` daba 52,01 dB en vez de 51,96 (m̂ complejo 51,12 en vez de 51,03), igual antes y después del parche; con `ROUND_CONV = 0` inyectado en `CORE` reproduce la tabla de §4.11 exacta. Los otros dos no se corrieron: que hereden el modo sale de leer el código (importan `Chain` de `fft2d_mask_study`). Los estudios de redondeo (`fft_rounding_study`, `fft2d_roundtrip_study`) sí fijan *half-up*.
-*Consecuencia:* las diferencias son chicas (+0,05 a +0,09 dB) y no cambian ninguna decisión, pero un estudio corrido hoy no coincide con la bitácora. Decisión de Julián (2026-11-18): rehacer las tablas de §4.8–4.11 con convergente ([estado](estado.md)). *Detalle:* [04 §4.11](04_precision.md).
+*Consecuencia:* las diferencias son chicas (+0,05 a +0,09 dB) y no cambian ninguna decisión, pero un estudio corrido hoy no coincide con la bitácora. Decisión de Julián (2026-11-18): rehacer las tablas de §4.8–4.11 con convergente ([estado](estado.md)). **Hecho el 2026-11-29:** con `ROUND_CONV = 0` los tres estudios reproducen exacto las tablas viejas, y con convergente las conclusiones no cambian (801 / 384 da 51,12 dB, NB_U = 16, W = 24, n = 12 y G = 5, μ = 10⁻⁴); las tablas de §4.8–4.11 quedan en convergente con el *half-up* entre paréntesis. *Detalle:* [04 §4.11](04_precision.md).
 

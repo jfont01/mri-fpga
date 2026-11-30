@@ -573,3 +573,46 @@ Librerías:
 - Aali A, Arvinte M, Kumar S, Arefeen YI, Tamir JI. *Robust multi-coil MRI reconstruction via self-supervised denoising*. arXiv:2411.12919 (v4, 2025). Fuente de "fastMRI no trae pre-scan de ruido" y de los SNR nativos de 24 y 32 dB
 
 *Nota sobre los años:* Crossref da el año de la versión en línea para ESPIRiT (2013), la variational network (2017), ISMRMRD (2016) y Zhang (2012). Arriba puse el año del volumen impreso.
+
+---
+
+## 9. Acceso y primera descarga (2026-11-29, PC con Ubuntu)
+
+- **fastMRI aprobó el acceso** (mail de NYU a Julián, 2026-11-29): knee, brain, prostate y breast, con links firmados de S3 que vencen a los 90 días. **Los links no van al repo** (es público en GitHub y llevan la firma de acceso); tampoco los datos: según el DUA no se redistribuyen. Los datos viven fuera del repo, en `/home/jfont/datasets/fastmri/`.
+- **Tamaños oficiales de brain** (el dato que faltaba en §6): `brain_multicoil_train_batch_0..9` de 88 a 99 GB cada uno, `brain_multicoil_val_batch_0..2` de 89 a 94 GB, `brain_multicoil_test_batch_*` de ~9 GB y `brain_multicoil_test_full_batch_*` de 36 a 39 GB. Knee: `knee_multicoil_val` 93,8 GB.
+- **No hace falta bajar un batch entero.** Los `.tar.xz` se pueden leer en *streaming*: `curl -s <link> | python3 -I tar_first_n.py N <dir>` extrae los primeros N `.h5` (con el filtro `data` de `tarfile`, que no deja escribir fuera del directorio) y al salir corta la descarga. Los 3 primeros de `brain_multicoil_val_batch_0` (1,4 GB) tardaron 78 s.
+- **Lo que trajeron** (header ISMRMRD leído con `h5py`):
+
+| Archivo | `kspace` (cortes, bobinas, RO, PE) | Equipo | Encoded (RO × PE) / FOV | Recon |
+|---|---|---|---|---|
+| `file_brain_AXT2_201_2010220` | 16 × **20** × 768 × 396 | Skyra 3 T | 768 × 396 / 440 × 226,8 mm | 384 × 384, 220 mm |
+| `file_brain_AXT2_209_2090346` | 16 × **14** × 768 × 396 | Biograph mMR 3 T | 768 × 396 / 440 × 226,8 mm | 384 × 384, 220 mm |
+| `file_brain_AXT2_208_2080465` | 16 × **4** × 640 × 320 | Avanto 1,5 T | 640 × 320 / 440 × 220 mm | 320 × 320, 220 mm |
+
+  - Readout sobremuestreado ×2 (768 → recon 384), como se había leído en el paper. PE de 396 líneas, **sin columnas en cero** y con el centro en 198 (k-space completo, sin partial Fourier).
+  - |k| del corte del medio: máximo / mediana ≈ 1400 (63 dB): la energía está en pocas muestras, como en el fantoma.
+  - El de 4 bobinas no sirve (L = 8): hay que filtrar por ≥ 8 bobinas al bajar.
+- **Decisiones de Julián (2026-11-29):**
+  1. Datos en **`datasets/fastmri/`** dentro del repo, en el `.gitignore` (parche `fallas_viejas_y_gitignore.patch`). Hay espacio de sobra (SSD y HDD de 1 TB).
+  2. Bajar ~25 archivos de *brain multicoil val* con ≥ 8 bobinas, mezclando contrastes: cupos T2 = 8, FLAIR = 8, T1 (T1, T1PRE, T1POST) = 9, leyendo hasta 80 GiB del stream de `val_batch_0` (`fetch_fastmri_subset.py`, por *streaming*, con `manifest.csv`).
+  3. **§3.2, opción (a): mantener el sobremuestreo del readout** (768 → 1024 con ceros).
+  4. **§3.3: blanqueo + SVD a 8 bobinas virtuales** (una sola matriz por corte).
+  5. Mapas: RSS del centro y "de referencia" (del dato completo) primero; ESPIRiT después si hace falta (necesita `sigpy`). **fastMRI no trae mapas**: los `.h5` de *brain val* tienen solo `kspace`, `reconstruction_rss` (16 × 384 × 384, la RSS del dato completo recortada al FOV, en float) e `ismrmrd_header`.
+  6. Orden: ruido y ancho de entrada → máscaras 801 / 384 → cadena completa (mapas, λ, U'', g, SNR). Código en `model/` por parche; datos y resultados grandes fuera del repo.
+- **Primeros números** (corte del medio de los dos archivos de 3 T, scratchpad `study_os_cc.py`; ⏳ falta repetirlo en los ~25 archivos):
+
+| | `AXT2_201` (20 bobinas, Skyra) | `AXT2_209` (14 bobinas, Biograph mMR) |
+|---|---|---|
+| Energía de la imagen en la mitad central del RO | 98,5 % | 98,0 % |
+| σ por bobina física, en LSB de Q1.15 (cada una normalizada a 0,9 de pico) | 13,7 … 134 | 15,5 … 199 |
+| Correlación de ruido entre bobinas (máx. fuera de la diagonal) | 0,45 | 0,38 |
+| Energía retenida con 8 virtuales (blanqueado) | 97,5 % | 97,8 % |
+| RSS con 8 virtuales contra todas, adentro del objeto (error rms) | 0,6 % | 0,5 % |
+| **σ de las 8 virtuales, en LSB** | **7,8** … 153 | **8,6** … 391 |
+| Recortando el sobremuestreo (opción b) | σ × 0,75 | σ × 0,72 |
+
+  - **La bobina que decide el ancho es la virtual 1** (la que junta más señal: el pico más alto respecto del ruido): ~8 LSB con el sobremuestreo, ~6 LSB recortado. Con cualquiera de las dos, el ruido térmico queda **muy por encima de 1 LSB**: el ruido de cuantización de la entrada (0,29 LSB rms) queda ~29 dB por debajo. Si se confirma en los 25 archivos, **16 bits de entrada alcanzan** (§4.4).
+  - **Corrección a lo que se dijo en el chat (2026-11-29):** mantener el sobremuestreo **no** es el lado conservador para el ancho de entrada. Con el sobremuestreo, el pico del k-space es √2 más chico (la mitad de las muestras de imagen son aire) y el ruido por muestra es el mismo, así que σ en LSB es ~1,4 veces **más grande** que recortando: la cuantización pesa menos. El caso conservador para decidir 16 o 18 bits es el recortado; por eso se informan los dos.
+  - Las muestras que agrega el *zero-padding* a 1024 × 1024 valen 0: no cambian ni el pico ni σ por muestra (verificado).
+  - El "cov = I" de las virtuales es dentro de la muestra (W sale de las mismas muestras de ruido), así que es exacto por construcción: lo que confirma es la cuenta, no la estimación.
+

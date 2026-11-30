@@ -104,16 +104,17 @@ Por eso más iteraciones no siempre es mejor: con $n = 16$ y sin bits de guarda 
 
 | $n$ | $G$ | Error máx (LSB) | rms | SNR de la imagen |
 |---|---|---|---|---|
-| 8 | 0 | 7,17 | 2,38 | 51,47 dB |
-| 8 | 4 | 1,37 | 0,34 | 51,97 dB |
-| **12** | **5** | **0,81** | **0,31** | **51,96 dB** |
-| 16 | 0 | 15,17 | 7,35 | 50,34 dB |
+| 8 | 0 | 7,16 | 2,38 | 51,51 dB |
+| 8 | 4 | 1,37 | 0,34 | 52,01 dB |
+| **12** | **5** | **0,80** | **0,31** | **52,01 dB** |
+| 16 | 0 | 15,17 | 7,36 | 50,37 dB |
 
 - Error menor que 1 LSB, y el residuo angular es despreciable aun a fondo de escala.
-- Referencia: el redondeo ideal a 16 bits tiene rms 0,289 LSB; la magnitud exacta da 51,99 dB.
+- Referencia: el redondeo ideal a 16 bits tiene rms 0,289 LSB; la magnitud exacta da 52,03 dB.
+- Números con la `fft2d` en convergente (rehechos el 2026-11-29, H32); en *half-up* eran 0,04 dB más bajos (§4.11).
 - La cadena completa es: suma del MAC $P$ (exacta) → corrimiento por $D$ bits con redondeo y saturación a $17 + G$ bits → CORDIC → redondeo a u16.
 
-**La magnitud sube la SNR** de 51,03 dB ($\hat{m}$ complejo) a 51,99 dB: descarta la parte del error que está en cuadratura con un píxel de valor grande. En el fondo ($m = 0$) queda el módulo del ruido (distribución de Rayleigh), de unos 30 LSB, que los 16 bits de salida resuelven.
+**La magnitud sube la SNR** de 51,12 dB ($\hat{m}$ complejo) a 52,03 dB: descarta la parte del error que está en cuadratura con un píxel de valor grande. En el fondo ($m = 0$) queda el módulo del ruido (distribución de Rayleigh), de unos 30 LSB, que los 16 bits de salida resuelven.
 
 ## 6. En hardware
 

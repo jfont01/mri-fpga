@@ -58,12 +58,13 @@ static_assert(NBF_IN <= NB_IN, "cast: NBF_IN must be <= NB_IN");
 static_assert(NBF_OUT <= NB_OUT, "cast: NBF_OUT must be <= NB_OUT");
 
 /*
- * Same restriction as the current RTL:
+ * Same restriction as the RTL (gen_err_frac, double $fatal):
  *
  *   if (LSB_TO_DROP < 0)
  *       unsupported parameter set: NBF_IN < NBF_OUT
  *
- * If later the RTL supports fractional expansion, this static_assert can be removed.
+ * The RTL does not shift left: without the guard it gave a silently wrong
+ * value. If later the RTL supports fractional expansion, both guards go.
  */
 static_assert(
     LSB_TO_DROP >= 0,

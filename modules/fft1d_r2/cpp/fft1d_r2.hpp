@@ -163,7 +163,9 @@ public:
     void sequential() override;
 
 private:
-    enum state_t : int {
+    // Nombre distinto del alias state_t (ap_uint<2>) de arriba: con el mismo
+    // nombre, g++ >= 13 corta con -Wchanges-meaning (r_state ya uso state_t).
+    enum state_e : int {
         LOADING = 0,
         COMPUTE = 1,
         OUTPUT  = 2,

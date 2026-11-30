@@ -35,6 +35,11 @@ module cast
    * for every input, whatever NBF_IN, NBF_OUT, ROUND_MODE and ROUND_CONV.
    * Same restriction as the model (static_assert).
    *
+   * NBF_OUT <= NBF_IN: adding fractional bits (LSB_TO_DROP < 0) is not
+   * implemented. gen_no_shift does not shift left, so the output is silently
+   * wrong (and X as well if NB_OUT > NB_IN + 2). The model already rejects it
+   * (static_assert on LSB_TO_DROP >= 0).
+   *
    * Double $fatal: Vivado and XSim honor the elaboration one; iverilog ignores
    * it silently, so the initial one stops it at time 0.
    */
@@ -49,6 +54,12 @@ module cast
              NB_OUT, W_SHIFT, NB_OUT - 1, W_SHIFT);
       initial $fatal(1, "cast: NB_OUT = %0d > NB_IN + 2 = %0d is not supported (o_word[%0d:%0d] would be X)",
                      NB_OUT, W_SHIFT, NB_OUT - 1, W_SHIFT);
+    end
+    if (LSB_TO_DROP < 0) begin : gen_err_frac
+      $fatal(1, "cast: NBF_OUT = %0d > NBF_IN = %0d is not supported (adding fractional bits is not implemented: the output would be wrong)",
+             NBF_OUT, NBF_IN);
+      initial $fatal(1, "cast: NBF_OUT = %0d > NBF_IN = %0d is not supported (adding fractional bits is not implemented: the output would be wrong)",
+                     NBF_OUT, NBF_IN);
     end
   endgenerate
 `endif

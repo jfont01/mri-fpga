@@ -122,7 +122,9 @@ La descripción del proyecto en claude.ai está desactualizada (dice 512 × 512)
   error). Solo lo detecta el gtest.
 - En la unidad R2²SDF la **primera** mariposa es `BF2II`. El bit *i* de `SCALE_MASK` es la
   etapa *i* en orden de tiempo.
-- `cast.v` no puede agregar bits fraccionales (devuelve X).
+- `cast.v` no puede agregar bits fraccionales (NBF_OUT > NBF_IN) ni sacar más de NB_IN + 2 bits:
+  los dos casos cortan con doble `$fatal` (y `static_assert` en el modelo). Antes daban un valor
+  equivocado sin avisar, o X en los bits altos.
 - Producto del modelo en `double`: exacto solo con `NB + NB_TW ≤ 52`.
 - Redondeo *half-up* al descartar un bit: sesgado (+q/4 por etapa escalada). En 2D se
   concentra (fila p = 0; píxel (0, 0) en la ida y vuelta). Corregido con `ROUND_CONV = 1`,
