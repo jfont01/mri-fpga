@@ -403,6 +403,7 @@ K_8 = P · K_w, P = 8 primeros vectores singulares izquierdos (8 × L)ᴴ
 **7. Partial Fourier o eco asimétrico** (OCMR `asy`, CMRxRecon con POCS, Calgary al 85 % de kz): elegir archivos simétricos.
 
 **8. Centrado.**
+- *Corrección (2026-12-05, H36): con la convención de fastMRI (`fft2c`, que hace `ifftshift` de la imagen) el hardware sin shifts entrega la imagen con los cuadrantes cambiados, además del signo; lo de abajo vale solo para `fftshift(fft2(c))`. Ver [diseno_fft2d.md](diseno_fft2d.md) F5.*
 - fastMRI guarda el k-space centrado. Según `doc/03` §D, con k-space centrado |m̂| no cambia (aparece un factor (−1)^(x+p) común a todas las bobinas).
 - Los **mapas** tienen que estar en la misma grilla que la salida del hardware, sin `fftshift` (o desplazados de forma consistente). Si no, U'' queda corrido N/2 respecto de A_l.
 
@@ -616,3 +617,119 @@ Librerías:
   - Las muestras que agrega el *zero-padding* a 1024 × 1024 valen 0: no cambian ni el pico ni σ por muestra (verificado).
   - El "cov = I" de las virtuales es dentro de la muestra (W sale de las mismas muestras de ruido), así que es exacto por construcción: lo que confirma es la cuenta, no la estimación.
 
+### 9.1 Subconjunto bajado (PC con Ubuntu, terminó el 2026-11-29)
+
+`datasets/fastmri/brain_multicoil_val/` (12 GB, `manifest.csv`): **25 archivos** de 37 vistos en el stream de `brain_multicoil_val_batch_0` (los 12 descartados tenían 4 o 6 bobinas: Avanto y TrioTim).
+
+| | |
+|---|---|
+| Contraste | T2: 8 · FLAIR: 8 · T1 (T1, T1PRE, T1POST): 9 |
+| Equipo y campo | Skyra 3 T: 14 · Biograph mMR 3 T: 3 · Prisma fit 3 T: 3 · **Aera 1,5 T: 5** |
+| Matriz (RO × PE) | 640 × 320: 15 · 768 × 396: 8 · 640 × 272: 1 · 640 × 264: 1 (todos con el RO sobremuestreado ×2: FOV de 440 mm) |
+| Bobinas | 12: 1 · 14: 2 · 16: 12 · 20: 10 |
+| Cortes | 12 a 16 por archivo (~390 en total) |
+
+**Criterio para el ancho de entrada** (forma cerrada de la tabla de §4.4, verificada en NumPy contra esa tabla): con ruido térmico de σ LSB por componente y el de cuantización de q²/12, la imagen pierde
+
+```
+pérdida = 10·log10( 1 + (1/12) / σ² )  dB        (con 18 bits: σ → 4σ)
+```
+
+σ = 1 → 0,35 dB; σ = 2,4 → 0,06 dB; σ = 8 → 0,006 dB. El estudio de ruido tiene que dar la distribución de σ (y de esta pérdida) en los ~390 cortes, por bobina virtual, con y sin sobremuestreo.
+
+### 9.2 Cómo se ven los datos y qué entraría al FPGA (2026-12-05)
+
+Figuras en `datasets/fastmri/figuras/` (**locales, no van al repo**: el repo es público y el DUA de fastMRI no permite redistribuir los datos), hechas con un prototipo del scratchpad (blanqueo con Ψ de la franja de aire, SVD a 8, *zero-padding* centrado a 1024 × 1024, Af = 2 con las líneas pares de PE, g_l = 0,9 / pico de cada virtual y Q1.15). Cortes 8 de `AXT2_201` (20 bobinas, 768 × 396) y `AXFLAIR_200_6002471` (16 bobinas, 640 × 320). También quedó el arreglo de entrada de cada uno (`entrada_fpga_*.npy`, int16 [bobina][línea de PE][muestra de RO][re, im]).
+
+- **El k-space de fastMRI está centrado** (DC en el medio) y en complex64. El ruido de la franja de aire es gaussiano y está correlacionado entre bobinas (hasta ~0,5 en algunos pares).
+- **No todo el PE está medido:** en el FLAIR, de las 320 columnas de PE solo 224 tienen datos (`encoding_limits` 0 … 223): fastMRI rellenó con ceros 48 de cada lado. En los T2 de 768 × 396 están las 396.
+- **Lo que entraría al FPGA por trama:** 8 × 512 × 1024 muestras complejas de 16 + 16 bits = **16 MiB**, en el orden `[bobina][línea de PE][muestra de RO]` (una línea de PE = 1024 muestras seguidas = 4 KiB: lo que lee la pasada por filas de la `fft2d`), palabra `{im[15:0], re[15:0]}` como U''.
+- **Casi todo es relleno:** con el T2, el 71 % de las muestras son ceros del *zero-padding* (768 de 1024 en RO y 396 de 1024 en PE, antes de Af = 2); con el FLAIR, más (224 líneas medidas). Es una consecuencia de que los datos públicos son más chicos que 1024 × 1024 (§3.1), no del diseño. La pasada de la FFT procesa igual las 512 líneas.
+- **Amplitudes de las muestras medidas** (T2, 16 bits): mediana de |Re| ≈ 36 LSB, máximo 29 409 LSB (= 0,9 × 32 768, por la normalización). La energía está en pocas muestras alrededor del DC.
+- **Plegado:** con Af = 2 el FOV de PE pasa de 227 a 113 mm, menos que el ancho de la cabeza: la imagen de cada bobina sale plegada, que es lo que despliega SENSE.
+
+**Qué hay que tener en la DDR (propuesta, a acordar):**
+
+| Qué | Cuándo | Tamaño | Formato | Quién lo genera |
+|---|---|---|---|---|
+| k-space de cada trama | por trama | 16 MiB | `[bobina][línea PE][RO]`, `{im, re}` Q1.15 | la PC (preprocesamiento: blanqueo, compresión a 8, relleno, Af = 2, g_l, Q1.15) |
+| U'' | por sesión | 32 MiB | `pos_coil_a`, en el orden del stream de la `fft2d` (§4.10) | el PS (`ps_sense`), a partir de los mapas |
+| Mapas S (entrada del PS) | por sesión | 64 MiB en float32 o 128 MiB en double | `[bobina][x][y]` complejos (lo que lee `ps_sense`) | la PC (los mapas en el PS son un pendiente, §6 de teoria_sense) |
+| g_l, λ, D | por sesión | bytes | registros / parámetros | la PC → el PS |
+| Imagen de salida | por trama | 2 MiB | u16, en el orden del stream (bit-reversed) | la PL |
+
+Por H35, la entrada se precarga: con la DDR de 4 GB entran cientos de tramas.
+
+### 9.3 Estudio de ruido: ancho de entrada (2026-12-05) ✅
+
+`python3 model/noise_study.py datasets/fastmri/brain_multicoil_val --csv datasets/fastmri/estudios/ruido_brain_val.csv` (25 archivos, **394 cortes**, 504 s con 4 procesos de un hilo). Por corte: Ψ por muestra de k-space (franja de aire, corregida por las columnas de PE no medidas), blanqueo, 8 virtuales, relleno a 1024 × 1024, Af = 2, pico de cada virtual a 0,9; σ por componente en LSB de 16 bits. Se informa la virtual con σ más chico (la de más señal), que es la que decide.
+
+| Grupo (cortes) | σ mín. (a: RO sobremuestreado) | p5 | mediana | σ mín. (b: recortado) | p5 | mediana |
+|---|---|---|---|---|---|---|
+| todos (394) | 4,74 | 7,20 | 13,88 | **3,40** | 5,12 | 10,31 |
+| T2 (128) | 4,74 | 6,23 | 9,88 | 3,40 | 4,41 | 7,29 |
+| FLAIR (126) | 10,29 | 12,02 | 22,97 | 7,28 | 8,53 | 16,52 |
+| T1 (140) | 9,95 | 10,41 | 14,09 | 7,07 | 7,97 | 10,78 |
+| 3 T (318) | 4,74 | 6,91 | 13,19 | 3,40 | 4,89 | 9,59 |
+| 1,5 T (76) | 12,07 | 12,32 | 15,57 | 8,69 | 9,14 | 11,49 |
+
+- **Peor corte de los 394:** `AXT2_200_2000544`, corte 10 (T2, Skyra, 3 T): **σ = 3,40 LSB** recortando el sobremuestreo (4,74 manteniéndolo). Pérdida por cuantizar la entrada: **0,031 dB con 16 bits** (0,002 con 18). Ningún corte baja de 2 LSB; 4 bajan de 4 (todos del mismo archivo, cortes centrales).
+- Los peores son T2 de 3 T en los cortes del medio (más señal); FLAIR, T1 y 1,5 T quedan con σ ≥ 7 LSB.
+- **Controles:** en 31 cortes (3 archivos: dos FLAIR y un T1) la franja de aire de arriba y la de abajo difieren en más de un 20 % (señal o *ghosting* en una de las dos, lo que agranda σ). Recalculando esos cortes solo con la franja más quieta, el peor caso no cambia (esos cortes tienen σ ≥ 7). Las líneas de PE medidas que dice el header coinciden con las columnas con datos en los 394 cortes. La energía retenida con 8 virtuales baja hasta 43 % en los cortes de los extremos (casi todo ruido): no afecta el ancho.
+- **Conclusión: con datos reales, el ruido térmico de la entrada queda entre 3,4 y decenas de LSB de 16 bits; la cuantización a 16 bits cuesta como mucho 0,03 dB. La entrada de 16 bits alcanza** (cierra la pregunta de §4.4). ⏳ Que lo confirme Julián.
+- Supuestos: L = 8 virtuales con blanqueo y SVD por corte; pico normalizado a 0,9 por bobina (como la `fft2d`); solo cerebro de fastMRI (la rodilla queda sin medir).
+
+
+### 9.4 Máscaras de la IFFT 2D con datos reales (2026-12-05/06) ✅ decidido: opción B
+
+**Corrida 1: 801 / 384 tal cual** (`model/mask_real_study.py`, 394 cortes, modelo bit a bit de la `fft2d`, 20/18/16 convergente; salida en `datasets/fastmri/estudios/mascaras_801_384.{csv,txt}`). **Satura en 322 de 394 cortes** (pasada 1 en 103); en el peor corte, el 80 % de las componentes de la pasada 2. Picos sin escalar, máximo de la población (dB respecto del fondo de escala, entrada a 0,9):
+
+| Pasada | Etapas 0 → final |
+|---|---|
+| 1 (1024) | +3,7 +5,0 +7,7 +11,8 +15,1 +16,8 +19,8 +22,9 +26,8 +32,7 |
+| 2 (512, sin escalar la pasada 1) | +32,7 +33,2 +34,5 +38,4 +40,9 +43,9 +46,2 +49,8 +52,8 |
+
+Crecimiento total por corte: mediana 34,2 dB, p95 49,8, máximo 52,8. Escala total necesaria: S = 5 en 7 cortes, 6 en 262, 7 en 56, 8 en 30, 9 en 39. Con el fantoma eran +13,3 dB en la pasada 1.
+
+**Por qué (H39).** La IFFT del hardware no divide por N, así que el crecimiento de una virtual es pico de la imagen / pico del k-space:
+- con señal, el pico del k-space es el DC, que es la suma de la imagen: el crecimiento es la relación pico / promedio de la imagen, 20–35 dB;
+- con ruido (virtuales débiles del SVD; cortes de arriba de la cabeza), el pico del k-space es ~4–5 σ y cada píxel suma N_med muestras (σ √N_med): crecimiento ≈ √N_med. En los T2, N_med = 768 · 198 = 152 064 → 51,8 dB, +~1 dB por los extremos.
+
+Ejemplo (picos en float por virtual): en `AXT2_209_2090105` c15 las virtuales 4–8 tienen pico del k-space / σ = 3,9–5,0 (ruido puro) y crecen 50,1–52,8 dB; la 1 (225 σ) crece 31,4. En `AXT2_200_2000544` c10 (el de menos ruido) todas tienen señal y crecen 19,6–29,8 dB. Correlación entre log σ_entrada (de la virtual con más señal) y el crecimiento del corte: 0,74; los peores son los últimos cortes de cada estudio.
+
+**Error corregido (2026-12-05).** La primera versión de `mask_real_study.py` medía el ruido térmico en `noise_rows(1024)` sobre la salida del hardware, que tiene los cuadrantes cambiados (H36): caía sobre el centro del objeto y el margen salía ~30 dB de más. Ahora usa `(noise_rows(1024) + 512) % 1024`; verificado: la potencia en esa franja coincide con la teórica 2 σ² N_med 2^(−2S) (0,0 dB en las virtuales 1, 4 y 8 de un corte). Los picos y las saturaciones de la corrida 1 no dependen de esto.
+
+**Opciones** (θ = 0,95 de pico máximo en cualquier etapa):
+- **A: máscaras para el peor caso, g_l como hoy** (0,9 / pico del k-space). Envolvente de la población con lazy θ = 0,95: **845 / 168** (S1 = 6, S2 = 3). Cambia el hardware (núcleo con máscaras nuevas, re-síntesis) y las virtuales con señal pierden 3 bits.
+- **B: mantener 801 / 384 y bajar g_l de cada virtual lo justo:** g_l = min(0,9 / pico_k, θ / r_l · 0,9 / pico_k), con r_l = pico máximo de la virtual en las 19 etapas con las escalas de la máscara (float, lo calcula la PC). Las virtuales a las que se les baja son las de ruido, con σ de cientos o miles de LSB: no pierden nada. **No cambia el hardware**; g_l ya entra en U''.
+- Variantes de B con S = 6 y 7 armadas para la mayoría (962 / 128, 930 / 320): peores que B con 801 / 384.
+
+**Subconjunto de 35 cortes** (los 12 de menos ruido, los 10 que más crecen, 14 al azar; bit a bit; script `~/mri-fpga-wip/mascaras/mask_candidates.py`, fuera del repo). Margen = potencia del ruido térmico de la imagen / potencia del error de la FFT, peor virtual:
+
+| Opción | Saturaciones | g_l bajado (máx.) | Margen mín. / mediana | Pérdida por la FFT (máx.) | σ entrada mín. |
+|---|---|---|---|---|---|
+| A 845 / 168 | 0 | — | 15,7 / 22,3 dB | 0,116 dB | 4,74 LSB |
+| **B 801 / 384** | 0 | 22,6 dB | **28,6 / 35,7 dB** | **0,006 dB** | 4,74 LSB |
+| B 962 / 128 | 0 | 17,1 dB | 22,8 / 30,1 dB | 0,023 dB | 4,74 LSB |
+| B 930 / 320 | 0 | 14,2 dB | 22,6 / 29,7 dB | 0,024 dB | 4,74 LSB |
+
+El peor margen es siempre el de la virtual con más señal del corte de menos ruido (`AXT2_200_2000544` c10), donde B no baja nada. Pérdida por cuantizar la entrada: ≤ 0,016 dB en todas.
+
+**Forma cerrada del margen** (verificada contra el bit a bit: da 0,1–0,3 dB de más, porque no cuenta el redondeo interno de 20 bits). Lo que domina es el redondeo a 16 bits entre las pasadas (solo en las n_líneas de PE con datos) y a la salida:
+
+    margen = 12 σ² N_med 2^(−2 (S1 + S2)) / (n_líneas · 2^(−2 S2) + 1)
+
+con σ en LSB de la entrada. Por eso conviene escalar poco: cada bit de S que se agrega cuesta 6 dB de margen. Con S = 9 (A) quedan 15,7 dB → 0,12 dB de pérdida; con 801 / 384 (S = 6), 28,6 dB → 0,006 dB.
+
+**Población completa (394 cortes, 2026-12-06, `datasets/fastmri/estudios/mascaras_A845_B801.{csv,txt}`, 2023 s con 3 procesos):**
+
+| Opción | Cortes con saturación | Pico máx. / mediana | Margen mín. / p5 / mediana | Pérdida por la FFT máx. / mediana | σ entrada mín. |
+|---|---|---|---|---|---|
+| A 845 / 168 | 0 | 0,888 / 0,469 | 15,7 / 19,3 / 23,6 dB | 0,116 / 0,019 dB | 4,74 LSB |
+| **B 801 / 384** | **0** | 0,950 / 0,950 | **28,6 / 32,2 / 37,0 dB** | **0,006 / 0,001 dB** | 4,74 LSB |
+
+Por contraste, margen mínimo A / B: T2 15,7 / 28,6; FLAIR 20,8 / 34,2; T1 21,0 / 34,1 dB. En B se baja g_l en 343 cortes (mediana 2,7 dB, más de 6 dB en 113, máximo 22,6); en 13 se le baja también a la virtual con más señal, pero el σ mínimo de la población sigue en 4,74 LSB. Con A, la trama típica usa menos de la mitad del fondo de escala (pico mediano 0,469). **Confirma lo del subconjunto: B es mejor por ~13 dB de margen y no cambia el hardware.**
+
+**Decisión (Julián, 2026-12-06): opción B.** Implementada en `model/fastmri_prep.py` (parche `regla_b_gl.patch`, en `wip/datos_reales/`): `normalize_q15` y `prepare_frame` con `masks = (801, 384)` y `theta = 0,95` por default; `masks = None` es la regla de antes. `Frame.cut_db` dice cuánto se bajó cada g_l. `mask_real_study.py --gain B|pico` (default B); `noise_study.py` sigue con la regla de antes (reproduce su CSV). Verificado en una copia: self-test 21/21 (4 checks nuevos: la regla de antes satura con 801 / 384 en el caso sintético, 608 366 componentes, y la B no; B baja g_l solo donde r > θ; picos de la trama cuantizada ≤ 0,950); `masks = None` da las palabras, g y σ idénticos al código anterior en 3 cortes reales; `mask_real_study --gain pico` reproduce la corrida 1 (16 cortes, 24 columnas, 0 diferencias); `--gain B` reproduce `mask_candidates.py` (32 cortes: márgenes ±0,005 dB, bajadas y σ idénticos, 0 saturaciones); `noise_study` reproduce su CSV (16 cortes, 0 diferencias).
+
+**Supuestos y pendientes.** θ = 0,95 vale para tramas precargadas, donde la PC calcula g_l con la trama exacta; en un equipo en tiempo real g_l saldría de un prescan con más margen. ⏳ Efecto de B en el exponente común E de U'' (si las virtuales con g_l bajado pasan a mandar en el máximo de |U / g_l|): se mide en el paso de la cadena completa. ⏳ Decide Julián.

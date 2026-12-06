@@ -1,0 +1,57 @@
+diff --git a/modules/corner_turn/implementation/corner_turn_impl_regression.json b/modules/corner_turn/implementation/corner_turn_impl_regression.json
+index e2c97b3..b08ca94 100644
+--- a/modules/corner_turn/implementation/corner_turn_impl_regression.json
++++ b/modules/corner_turn/implementation/corner_turn_impl_regression.json
+@@ -15,6 +15,9 @@
+   },
+   "cases": [
+     { "name": "a_rd8", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 },
+-    { "name": "a_rd4", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 4, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 }
++    { "name": "a_rd4", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 4, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 },
++    { "name": "a_rd8_casc16", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 16 },
++    { "name": "a_rd8_casc64", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 64 },
++    { "name": "a_rd12_casc64", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 12, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 64 }
+   ]
+ }
+diff --git a/modules/corner_turn/rtl/corner_turn.v b/modules/corner_turn/rtl/corner_turn.v
+index 31d141b..48dd30e 100644
+--- a/modules/corner_turn/rtl/corner_turn.v
++++ b/modules/corner_turn/rtl/corner_turn.v
+@@ -71,8 +71,11 @@
+ // cap. 2: los FF que manejan los pines de control de la URAM tienen que tener
+ // reset sincronico). Los datos y la memoria no se resetean.
+ //
+-// CASCADE_HEIGHT: atributo cascade_height de la memoria (0 = Vivado decide). 16
+-// arma bancos de 16 URAM, uno por region de reloj (alternativa de F6).
++// CASCADE_HEIGHT: atributo cascade_height de la memoria. 0 o 1 = SIN cascada:
++// Vivado 2024.2 lo toma como pedido explicito (Synth 8-5759, "This RAM won't be
++// implemented using URAM cascade chain") y arma las 64 URAM en paralelo con un
++// mux 64:1 en la fabrica (a_rd8: 2390 LUT y 9818 FF). 16 arma bancos de 16 URAM,
++// uno por region de reloj; 64, una sola cadena.
+ // -----------------------------------------------------------------------------
+ module corner_turn #(
+   parameter int N1             = 1024,    // muestras por fila (pasada 1)
+@@ -82,7 +85,7 @@ module corner_turn #(
+   parameter int K0             = 0,       // muestra de la ultima fila que dispara al lector
+   parameter int ADDR_MODE      = 0,       // 0: A; 1: B; 2: B + fftshift en x
+   parameter int MEM_IMPL       = 0,       // 0: inferida; 1: xpm_memory_sdpram
+-  parameter int CASCADE_HEIGHT = 0        // 0: Vivado decide
++  parameter int CASCADE_HEIGHT = 0        // 0 o 1: sin cascada (mux en la fabrica)
+ )(
+   input  wire               i_clock,
+   input  wire               i_rst,        // sincronico, activo alto
+diff --git a/modules/corner_turn/synthesis/corner_turn_synth_regression.json b/modules/corner_turn/synthesis/corner_turn_synth_regression.json
+index 6dac2a4..c708864 100644
+--- a/modules/corner_turn/synthesis/corner_turn_synth_regression.json
++++ b/modules/corner_turn/synthesis/corner_turn_synth_regression.json
+@@ -18,6 +18,9 @@
+     { "name": "a_rd4", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 4, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 },
+     { "name": "b_rd8", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 1, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 },
+     { "name": "a_rd8_xpm", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 1, "CASCADE_HEIGHT": 0 },
+-    { "name": "a_rd8_casc16", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 16 }
++    { "name": "a_rd8_casc16", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 16 },
++    { "name": "a_rd8_casc32", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 32 },
++    { "name": "a_rd8_casc64", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 64 },
++    { "name": "a_rd12_casc64", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 12, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 64 }
+   ]
+ }

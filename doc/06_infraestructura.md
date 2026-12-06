@@ -107,6 +107,17 @@ Orden típico: `rm -rf build && run_gtest --keep-going && run_regression_sim && 
 
 Los vectores se regeneran con `python3 model/gen_ps_sense_vectors.py --from-json modules/ps_sense/testbench/ps_sense_tb_regression.json` (determinista: mismos bytes).
 
+**Datos reales (fastMRI, desde el 2026-12-05).** Los datos van en `datasets/fastmri/` (en el `.gitignore`; el DUA no permite redistribuirlos y el repo es público). Desde la raíz del repo, con el venv:
+
+| Comando | Qué hace |
+|---|---|
+| `curl -s "$(cat ~/fastmri_links/<batch>.txt)" \| python3 -I model/fastmri_fetch.py datasets/fastmri/<carpeta> --min-coils 8 --max-gb 80 --quota T2=8,FLAIR=8,T1=9` | baja un subconjunto por *streaming*, con cupos por contraste; escribe `manifest.csv`; se puede reanudar. Los links firmados van **fuera** del repo |
+| `python3 model/fastmri_io.py datasets/fastmri/<carpeta>` | resumen de los archivos (matriz, PE medido, FOV, equipo, campo) |
+| `python3 model/fastmri_prep.py` | self-test de la cadena de preprocesamiento (sintético) |
+| `python3 model/fastmri_view.py <archivo.h5> [--slice S]` | las dos figuras de un corte (lo que trae el archivo y la trama de entrada del FPGA), en `datasets/fastmri/figuras/` |
+| `python3 model/noise_study.py datasets/fastmri/<carpeta> --csv datasets/fastmri/estudios/<x>.csv [--workers 6]` | estudio de ruido: sigma en LSB de las 8 virtuales y pérdida por cuantizar a 16 o 18 bits, por corte, con y sin el sobremuestreo del RO (con la regla de g_l de antes, pico a 0,9) |
+| `python3 model/mask_real_study.py datasets/fastmri/<carpeta> --csv datasets/fastmri/estudios/<x>.csv [--masks 801,384 ...] [--gain B\|pico] [--workers 4]` | máscaras de la IFFT 2D con la `fft2d` bit a bit: picos por etapa, saturaciones, margen del error contra el ruido térmico; `--gain B` (default) aplica la regla B de g_l con cada par de máscaras ([datasets_reales §9.4](datasets_reales.md)) |
+
 **Al pasarle comandos a Julián, usar SIEMPRE estas funciones** (no `python3 ../../scripts/python/...`). gtest no depende de sim (genera su propio estímulo); los plots sí leen los vectores de sim.
 
 ### 6.5 Convenciones del JSON
@@ -117,6 +128,7 @@ Los vectores se regeneran con `python3 model/gen_ps_sense_vectors.py --from-json
 - Los `STIM_*` llegan como `FFT1D_R22SDF_STIM_*`, y `_tb.cpp` los traduce a `FFT1D_STIM_*` para `fft1d_stimulus.hpp`. Amplitudes ×1000 en enteros, fases en grados.
 - `fft1d_stimulus.hpp` normaliza el pico a ≤ 0,9375, pero solo **hacia abajo**.
 - Un solo JSON para gtest, sim y vm: cada runner ignora las claves del otro.
+- Límites de síntesis e implementación (`limits` en `synthesis/*_synth_regression.json` e `implementation/*_impl_regression.json`): `MIN_WNS_NS`, `MAX_LUT`, `MAX_FF`, `MAX_DSP`, `MAX_BRAM` y, desde el 2026-12-05, `MIN_URAM` / `MAX_URAM` (los usa `corner_turn`, que tiene que ocupar exactamente las 64 URAM). Una clave que no esté en `LIMIT_KEYS` de los runners se ignora sin aviso: al agregar un recurso nuevo, sumarlo ahí.
 
 ### 6.6 Vectores
 

@@ -365,3 +365,37 @@ gen_unit[2].u_bf2i/r_addr_reg[1]     (fan-out 42, 0,501 ns)
 **Pendiente:**
 - Tiempo real en el A53.
 - Regla de λ (mediana sobre qué posiciones) y formato de los mapas cuando se calculen en el PS.
+
+### 5.9 `corner_turn`: corner-turn in situ en URAM (agente de la FFT 2D, 2026-11-29 / 12-05) ✅ implementado a 200 MHz (cascada de 16)
+
+Módulo de prueba para ver si la idea de H33 entra y cierra timing ([diseno_fft2d.md](diseno_fft2d.md) F2–F4, F6). Parche `corner_turn.patch` (16 archivos nuevos, LF, 100644) en [wip/fft2d_teoria/entrega/](wip/fft2d_teoria/entrega/).
+
+- **RTL** (`rtl/corner_turn.v`): N1 = 1024, N2 = 512, NB = 16, RD_LAT = 8, K0 = 0, ADDR_MODE (0 = A rotación, 1 = B, 2 = B + fftshift), MEM_IMPL (0 inferida con `ram_style = "ultra"`, 1 = `xpm_memory_sdpram`), CASCADE_HEIGHT. Una bobina en 2^18 palabras de 64 bits (2 muestras por palabra), escritura de media palabra con BWE, lectura antes que escritura, `o_err` (pulso: lectura de una dirección todavía no escrita, o disparo con el lector ocupado). Latencia RD_LAT + 2 desde la muestra de disparo. Guardas con doble `$fatal` (incluida la del margen RAW del modo B).
+- **Modelo** `cpp/corner_turn.{hpp,cpp}` ciclo a ciclo; **estímulo** en C++ (`mt19937_64`) con referencia funcional independiente del modelo (en la posición s sale la entrada de la misma bobina en Q(s)).
+- **Resultados** (clon limpio de `8e8b0eb` con los dos parches): gtest 19 casos / 171 tests; sim 19/19; **vm 19/19, 0 errores en 5,3 M vectores** (tres de tamaño completo: `full_a` con 3 bobinas y huecos, 2,1 M ciclos; `full_bs_cont`; `full_a_k0max`); XPM a mano con `-L xpm`, 7/7 idénticos; `model/corner_turn_theory.py --vectors`: 83 chequeos; los wrappers elaboran (6 configuraciones). XSim: ~660 MB, 35 s a 1 min 15 s por caso de tamaño completo.
+- **Mutantes:** 16; se detectan los 14 no equivalentes y no los 2 equivalentes. El que había salido mal ("mitad = bit alto en los dos puertos") era un mutante mal escrito (solo cambiaba el puerto del escritor): corregido, ya no se detecta, como corresponde (es otro orden físico de la memoria); el mal escrito quedó como mutante "solo el escritor", detectado.
+- La lectura vieja de la bobina 0 da 0 en el modelo y en la URAM, pero X en XSim: los casos de error usan BAD_COIL ≥ 1.
+- **Síntesis e implementación** (sin correr): 5 casos de síntesis (`a_rd8`, `a_rd4`, `b_rd8`, `a_rd8_xpm`, `a_rd8_casc16`) y 2 de implementación, con MIN_URAM = MAX_URAM = 64, MAX_BRAM = 0, MAX_DSP = 0, MAX_LUT = MAX_FF = 3000. Los límites de URAM solo funcionan con `infra_uram.patch`; sin él se ignoran en silencio, pero MAX_BRAM = 0 y MAX_LUT = 3000 igual detectan si la memoria no fue a URAM. `synthesis/corner_turn_uram_report.tcl` lista la cascada de un `.dcp`.
+- **Verificado por Claude en el repo de Julián (2026-12-05):** `git apply --check` de los dos parches, OK; los 3 archivos de `scripts/python` que toca `infra_uram.patch` son LF. La regresión no la volví a correr en otra copia (la del agente fue en un clon limpio).
+- **Primera síntesis (Julián, 2026-12-05, Vivado 2024.2, `a_rd8`):** 64 URAM (el límite nuevo pasa), 0 BRAM, 0 DSP, WNS +2,324 ns (síntesis), **2390 LUT y 9818 FF: FALLA por MAX_FF = 3000**. Causa, en el log: `Synth 8-5759: Cascade height of 0 specified for RAM ... This RAM won't be implemented using URAM cascade chain`. El RTL suponía "0 = Vivado decide" (es la semántica que documenta `xpm_memory` para su parámetro), pero con el atributo `cascade_height = 0` en una memoria inferida Vivado **no arma la cascada**: pone las 64 URAM en paralelo (matriz 1 × 64), las lee con un mux 64:1 de 64 bits en la fábrica (2213 LUT5) y lo segmenta con registros (9818 FDRE); además avisa `Synth 8-6013: ... under-pipelined ... Pipeline stages found = 7; Recommended = 36`. Ojo: `xpm_memory.sv` de 2024.2 (línea 1072) pasa `cascade_height = CASCADE_HEIGHT` tal cual al mismo atributo, así que el caso `a_rd8_xpm` puede dar lo mismo (a medir). La implementación no se corrió (el `&&` cortó). **Siguiente:** `corner_turn_cascade.patch` (comentario corregido en el RTL; casos de síntesis `a_rd8_casc32`, `a_rd8_casc64`, `a_rd12_casc64`; de implementación `a_rd8_casc16`, `a_rd8_casc64`, `a_rd12_casc64`) y correr casc16, casc64, rd12_casc64 y xpm. UG901 (atributos de síntesis) no está en `books/amd-docs`: la semántica de 0 sale del mensaje de Vivado, no del manual.
+- **Síntesis con cascada (Julián, 2026-12-06, con `corner_turn_cascade.patch`):**
+
+  | Caso | `cascade_height` | Matriz de URAM (Synth 8-5814) | Etapas (hay / recomienda Vivado) | WNS síntesis | LUT | FF |
+  |---|---|---|---|---|---|---|
+  | `a_rd8` | 0 (sin cascada) | 64 en paralelo | 7 / 36 | +2,324 | 2390 | **9818** ❌ |
+  | `a_rd8_casc16` | 16 | 4 cadenas de 16 | 7 / 11 | +2,724 | 303 | 392 |
+  | `a_rd8_casc64` | 64 | 1 cadena de 64 | 7 / 36 | +0,894 | 204 | 258 |
+  | `a_rd12_casc64` | 64 | 1 cadena de 64 | 11 / 36 | +1,989 | 188 | 274 |
+  | `a_rd8_xpm` | 0 (XPM) | 8 cadenas de 8 | 6 / 8 | +2,724 | 452 | 786 |
+
+  Todos con 64 URAM, 0 BRAM y 0 DSP. **Con XPM, 0 sí es "que decida Vivado"** (eligió 8 × 8); con la memoria inferida, 0 es sin cascada. El camino crítico de `a_rd8_casc64` recorre 8 URAM de la cascada sin registro (3,92 ns, 89 % lógica); con RD_LAT = 12 baja a 4 URAM (2,83 ns). La síntesis no ve el ruteo entre regiones de reloj: decide la implementación.
+- **Implementación (Julián, 2026-12-06), 200 MHz, las tres PASS:**
+
+  | Caso | WNS | WHS | Fmax | LUT | FF | Camino crítico |
+  |---|---|---|---|---|---|---|
+  | `a_rd8_casc16` | **+1,587** | +0,014 | 293 MHz | 301 | 393 | dato de escritura (`r_wd`) a la entrada de cascada de una URAM: 2,83 ns, 77 % ruteo (llega a las 4 cadenas) |
+  | `a_rd8_casc64` | +0,293 | +0,013 | 212 MHz | 203 | 258 | lectura por la cascada a través de 9 URAM sin registro: 4,36 ns, 85 % lógica |
+  | `a_rd12_casc64` | +1,426 | +0,014 | 280 MHz | 187 | 274 | lectura por la cascada a través de 5 URAM: 3,23 ns |
+
+  Las tres con 64 URAM, 0 BRAM, 0 DSP, 1 BUFG. **Propuesta: `CASCADE_HEIGHT = 16` con RD_LAT = 8 como default** (más margen; cada cadena dentro de su región de reloj, así que no depende de cómo se ubique el resto del diseño al integrar; 100 LUT y FF más que con 64, el 0,1 % del dispositivo). La cadena de 64 cierra solo con RD_LAT = 12. Parche `corner_turn_casc16_default.patch` (en `~/mri-fpga-wip/`): default 16 en el RTL, `a_rd8`/`a_rd4`/`b_rd8` con 16, `a_rd8_nocasc` (0, con MAX_FF = 12 000, documenta H40). ⏳ OK de Julián.
+

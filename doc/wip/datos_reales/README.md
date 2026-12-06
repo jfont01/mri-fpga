@@ -1,6 +1,8 @@
 # Datos reales (fastMRI): traspaso a la PC con WSL2 (2026-11-29)
 
-*Parte de la bitácora. Plan, decisiones y primeros números: [datasets_reales.md](../../datasets_reales.md) §9. Estos scripts son prototipos del scratchpad de la PC con Ubuntu; la idea es pasarlos a `model/` por parche (decisión 6) cuando se arme el estudio de verdad.*
+*Parte de la bitácora. Plan, decisiones y primeros números: [datasets_reales.md](../../datasets_reales.md) §9.*
+
+> **2026-12-05: los scripts ya están en `model/`** (`fastmri_io.py`, `fastmri_prep.py`, `fastmri_fetch.py`, `fastmri_view.py`, `noise_study.py`; ver [06 §6.4](../../06_infraestructura.md)). Los de `scripts/` de esta carpeta quedan como el prototipo histórico; para bajar datos usar `model/fastmri_fetch.py` (mismos argumentos, con nombres: `--min-coils 8 --max-gb 80 --quota T2=8,FLAIR=8,T1=9`).
 
 ## Qué hay acá
 

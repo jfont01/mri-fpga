@@ -67,6 +67,7 @@ A 200 MHz, una muestra o un MAC por ciclo:  41,9 ms / P    y    41,9 ms / M
 ### Estrategias de paralelismo (en orden de valor)
 
 1. ***Corner-turn* en chip con URAM** (URAM288 = 4K × 72, dos puertos: se escribe por filas y se lee por columnas en el mismo ciclo). Ahorra una pasada por DDR y evita el acceso con *stride* de 4 KiB. El tile mínimo lo fija N½ (§7): tiene que ser bastante más grande que 3 KiB.
+   - *2026-12-05:* recomendación del borrador [diseno_fft2d.md](diseno_fft2d.md) (F1, F2): un carril por bloque con fases solapadas da una trama cada 8T = 20,97 ms (47,7 tramas/s; 23,07 ms si `unfold` va un 10 % más lento por la DDR), con 3 buffers de A_l en la DDR; el corner-turn in situ quedó implementado como el módulo `corner_turn` (sin sintetizar todavía). ⏳ A confirmar por Julián.
    - **Capacidad.** Una bobina son 1024 × 512 × 4 B = **2 MiB**, que es justo lo que dan las 64 URAM guardando dos muestras de 32 bits en cada palabra de 72 (64 × 4096 × 64 bits = 2 MiB). **No entra un ping-pong de bobinas completas**: son 4 MiB, contra 2,25 MiB de URAM (64 × 288 Kib) + 0,63 MiB de BRAM (144 × 36 Kib). Verificado en NumPy (2026-11-16).
    - Opciones: una transpuesta *in situ* (alternando el orden de direcciones entre tramas, para escribir la bobina nueva donde se va leyendo la anterior), un *corner-turn* por bloques, o hacerlo en DDR.
    - **Estudio del 2026-11-19 (H33, verificado en NumPy a tamaño real):**

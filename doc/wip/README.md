@@ -2,7 +2,7 @@
 
 **Estado al 2026-11-29 (pase de la PC con Ubuntu a la de WSL2):**
 - §1 `chicos/`: **integrado** (`453a7fe`, más la segunda guarda de `cast` en `d91b596`). Queda `NOTAS.md` como registro del razonamiento (lo cita [08](../08_trampas.md)).
-- §2 `fft2d_teoria/`: el agente se **relanzó en la PC con Ubuntu** el 2026-11-29 y quedó corriendo en `/home/jfont/mri-fpga-wip/fft2d_teoria/` de esa PC. Lo de esta carpeta es lo del primer agente (scripts s1–s5).
+- §2 `fft2d_teoria/`: **terminado el 2026-12-05** (segundo agente, PC con Ubuntu). Borrador en [../diseno_fft2d.md](../diseno_fft2d.md); parches `corner_turn.patch` e `infra_uram.patch` y `NOTAS.md` en `fft2d_teoria/entrega/`; `scripts/` actualizado con s6 y s7. El original completo (con `verificacion/` y `run/`) está en `/home/jfont/mri-fpga-wip/fft2d_teoria/entrega/` de la PC con Ubuntu.
 - §5 `datos_reales/` (nuevo): scripts y traspaso de los datos de fastMRI. Ver [datos_reales/README.md](datos_reales/README.md).
 
 ---

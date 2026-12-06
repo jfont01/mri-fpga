@@ -1,0 +1,87 @@
+1) Generador por tabla == Q^j, y periodos
+  [OK ] 1024x512 modo 0: tabla == Q^j (39 fases), periodo 19 (nb/gcd = 19)
+  [OK ] 1024x512 modo 1: tabla == Q^j (9 fases), periodo 4 
+  [OK ] 1024x512 modo 2: tabla == Q^j (17 fases), periodo 8 
+  [OK ] 64x32 modo 0: tabla == Q^j (23 fases), periodo 11 (nb/gcd = 11)
+  [OK ] 64x32 modo 1: tabla == Q^j (9 fases), periodo 4 
+  [OK ] 64x32 modo 2: tabla == Q^j (17 fases), periodo 8 
+  [OK ] 16x8 modo 0: tabla == Q^j (15 fases), periodo 7 (nb/gcd = 7)
+  [OK ] 16x8 modo 1: tabla == Q^j (9 fases), periodo 4 
+  [OK ] 16x8 modo 2: tabla == Q^j (17 fases), periodo 8 
+  [OK ] 32x8 modo 0: tabla == Q^j (17 fases), periodo 8 (nb/gcd = 8)
+  [OK ] 32x8 modo 1: tabla == Q^j (9 fases), periodo 4 
+  [OK ] 32x8 modo 2: tabla == Q^j (17 fases), periodo 8 
+  [OK ] 8x16 modo 0: tabla == Q^j (15 fases), periodo 7 (nb/gcd = 7)
+  [OK ] 8x16 modo 1: tabla == Q^j (25 fases), periodo 12 
+  [OK ] 8x16 modo 2: tabla == Q^j (25 fases), periodo 12 
+  [OK ] 32x16 modo 0: tabla == Q^j (19 fases), periodo 9 (nb/gcd = 9)
+  [OK ] 32x16 modo 1: tabla == Q^j (9 fases), periodo 4 
+  [OK ] 32x16 modo 2: tabla == Q^j (17 fases), periodo 8 
+  [OK ] 4x2 modo 0: tabla == Q^j (7 fases), periodo 3 (nb/gcd = 3)
+  [OK ] 4x2 modo 1: tabla == Q^j (5 fases), periodo 2 
+  [OK ] 4x2 modo 2: tabla == Q^j (9 fases), periodo 4 
+  [OK ] 1024x512: periodos 19 / 4 / 8 
+
+2) Margenes RAW / WAR con el pipeline del RTL (ultima fila contigua)
+  [OK ] 1024x512 modo 0 K0 = 0: formulas == flancos (RAW min 512, WAR 1023) 
+  [OK ] 1024x512 modo 0 K0 = 512: formulas == flancos (RAW min 1024, WAR 511) 
+  [OK ] 1024x512 modo 0 K0 = 1023: formulas == flancos (RAW min 1535, WAR 0) 
+  [OK ] 1024x512 modo 1 K0 = 0: formulas == flancos (RAW min 512, WAR 1023) 
+  [OK ] 1024x512 modo 1 K0 = 512: formulas == flancos (RAW min 1024, WAR 511) 
+  [OK ] 1024x512 modo 1 K0 = 1023: formulas == flancos (RAW min 1535, WAR 0) 
+  [OK ] 1024x512 modo 2 K0 = 0: formulas == flancos (RAW min 511, WAR 1023) 
+  [OK ] 1024x512 modo 2 K0 = 512: formulas == flancos (RAW min 1023, WAR 511) 
+  [OK ] 1024x512 modo 2 K0 = 1023: formulas == flancos (RAW min 1534, WAR 0) 
+  [OK ] 64x32 modo 0 K0 = 0: formulas == flancos (RAW min 32, WAR 63) 
+  [OK ] 64x32 modo 0 K0 = 32: formulas == flancos (RAW min 64, WAR 31) 
+  [OK ] 64x32 modo 0 K0 = 63: formulas == flancos (RAW min 95, WAR 0) 
+  [OK ] 64x32 modo 1 K0 = 0: formulas == flancos (RAW min 32, WAR 63) 
+  [OK ] 64x32 modo 1 K0 = 32: formulas == flancos (RAW min 64, WAR 31) 
+  [OK ] 64x32 modo 1 K0 = 63: formulas == flancos (RAW min 95, WAR 0) 
+  [OK ] 64x32 modo 2 K0 = 0: formulas == flancos (RAW min 31, WAR 63) 
+  [OK ] 64x32 modo 2 K0 = 32: formulas == flancos (RAW min 63, WAR 31) 
+  [OK ] 64x32 modo 2 K0 = 63: formulas == flancos (RAW min 94, WAR 0) 
+  [OK ] 32x8 modo 0 K0 = 0: formulas == flancos (RAW min 8, WAR 31) 
+  [OK ] 32x8 modo 0 K0 = 16: formulas == flancos (RAW min 24, WAR 15) 
+  [OK ] 32x8 modo 0 K0 = 31: formulas == flancos (RAW min 39, WAR 0) 
+  [OK ] 32x8 modo 1 K0 = 0: formulas == flancos (RAW min 0, WAR 31) 
+  [OK ] 32x8 modo 1 K0 = 16: formulas == flancos (RAW min 16, WAR 15) 
+  [OK ] 32x8 modo 1 K0 = 31: formulas == flancos (RAW min 31, WAR 0) 
+  [OK ] 32x8 modo 2 K0 = 0: formulas == flancos (RAW min -1, WAR 31) 
+  [OK ] 32x8 modo 2 K0 = 16: formulas == flancos (RAW min 15, WAR 15) 
+  [OK ] 32x8 modo 2 K0 = 31: formulas == flancos (RAW min 30, WAR 0) 
+  [OK ] 1024x512, A, K0 = 0: RAW min = N2 = 512 y WAR = N1 - 1 = 1023 
+  [OK ] 1024x512, B, K0 = 0: RAW min >= 1 (min 512)
+  [OK ] 1024x512, B + fftshift, K0 = 0: RAW min >= 1 (min 511)
+   barrido: K0 minimo para RAW >= 1 con la opcion B (A siempre anda con K0 = 0)
+     72 combinaciones (de 2 x 90) necesitan K0 > 0; todas con N1 >= 4 N2: True (modo 1). Peor x = 1: br(1) = N1/2, margen 2 N2 + K0 - N1/2
+       8x2 modo 1: K0 >= 1
+       8x2 modo 2: K0 >= 2
+       16x4 modo 1: K0 >= 1
+       1024x4 modo 2: K0 >= 898
+       1024x2 modo 1: K0 >= 929
+       1024x2 modo 2: K0 >= 930
+  [OK ] con N1 < 4 N2 la opcion B anda con K0 = 0 (modo 1) 
+
+3) Pipeline del RTL ciclo a ciclo (Python puro, chico)
+  [OK ] 86 casos chicos (5 tamanos x 3 modos x 3 K0 x 2 RD_LAT, 4 invalidos salteados): datos == Q, LAT = RD_LAT + 2, o_last, sin o_err (0 mal)
+  [OK ] 16x8 modo 0, entrada continua: salida continua entre bobinas (sin burbujas) 
+  [OK ] 16x8 modo 1, entrada continua: salida continua entre bobinas (sin burbujas) 
+  [OK ] 16x8 modo 2, entrada continua: salida continua entre bobinas (sin burbujas) 
+  [OK ] 16x8 modo 0, i_rst en el ciclo 40: despues del reset 3 bobinas == Q (salidas antes: 0) 
+  [OK ] 16x8 modo 0, i_rst en el ciclo 192: despues del reset 2 bobinas == Q (salidas antes: 61) 
+  [OK ] 16x8 modo 2, i_rst en el ciclo 40: despues del reset 3 bobinas == Q (salidas antes: 0) 
+  [OK ] 16x8 modo 2, i_rst en el ciclo 192: despues del reset 2 bobinas == Q (salidas antes: 71) 
+   hueco adentro de la ultima fila (viola el contrato de entrada):
+     16x8 modo 0 K0 0, hueco de 30 antes del slot 3: 1 lecturas viejas, 1 ciclos con o_err
+  [OK ] o_err == lecturas viejas (16x8, hueco 30) 
+     32x8 modo 0 K0 0, hueco de 200 antes del slot 1: 27 lecturas viejas, 27 ciclos con o_err
+  [OK ] o_err == lecturas viejas (32x8, hueco 200) 
+     16x8 modo 1 K0 0, hueco de 40 antes del slot 2: 5 lecturas viejas, 5 ciclos con o_err
+  [OK ] o_err == lecturas viejas (16x8, hueco 40) 
+     64x32 modo 0 K0 5, hueco de 25 antes del slot 10: 0 lecturas viejas, 0 ciclos con o_err
+  [OK ] o_err == lecturas viejas (64x32, hueco 25) 
+     16x8 modo 0 K0 0, hueco de 5 antes del slot 3: 0 lecturas viejas, 0 ciclos con o_err
+  [OK ] o_err == lecturas viejas (16x8, hueco 5) 
+
+== OK

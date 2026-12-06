@@ -125,7 +125,7 @@ Referencia: `model/fft2d_ref.py`. Importa las funciones de `gen_*.py` (las ya ve
 - **A. Plegado de Pruessmann:** `ifft2(K_alias)[x, p] = Σ_a c[x, p + a·N/Af]`. Con la normalización de `ifft2` sobre (N, N/Af) **no aparece 1/Af**.
 - **B. Flujo del hardware:** swap-FFT, bit-reversed por pasada y *corner-turn* dan la referencia; con máscaras parciales solo cambia la potencia de 2.
 - **C. Unfolding SENSE en float**, con U = (SᴴS)⁻¹Sᴴ por posición plegada y pares (p, p + 512): recupera m. Lo mismo trabajando todo en orden hardware, con **U guardada en ese orden** y solo la escritura final reordenada. Conclusión: **el datapath no necesita hardware de reordenamiento.**
-- **D. k-space centrado** (fastMRI, `gen_kspace --fftshift`): la imagen plegada es (−1)^(x+p) por la no centrada, y **|m̂| es idéntico**. Como la salida es en magnitud, centrar o no da igual y el hardware no hace shifts.
+- **D. k-space centrado** (fastMRI, `gen_kspace --fftshift`): la imagen plegada es (−1)^(x+p) por la no centrada, y **|m̂| es idéntico**. Como la salida es en magnitud, centrar o no da igual y el hardware no hace shifts. *Corrección (2026-12-05, H36): esto vale para K = fftshift(fft2(c)); con la convención de fastMRI, K = fftshift(fft2(ifftshift(img))), además se cambian los cuadrantes de la imagen: se resuelve con los mapas en la grilla del hardware y con las direcciones de escritura de la imagen ([diseno_fft2d.md](diseno_fft2d.md) F5).*
 - Con L = Af = 4 y estos mapas, SᴴS es singular en algunas posiciones; con L = 8 no pasa (Af = 2 y 4).
 
 **Rango dinámico** (pico/rms por componente; para el paso 4):

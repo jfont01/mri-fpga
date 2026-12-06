@@ -1,0 +1,90 @@
+diff --git a/scripts/python/regression_common.py b/scripts/python/regression_common.py
+index ee74060..2c1924c 100644
+--- a/scripts/python/regression_common.py
++++ b/scripts/python/regression_common.py
+@@ -387,6 +387,13 @@ def parse_utilization_report(path: Path) -> dict[str, Any]:
+             if value is not None:
+                 bram18 = value
+ 
++        # Fila "URAM" de la seccion Memory. Solo se agrega si aparece, para no pisar
++        # con None el conteo de celdas que escribe run_impl.tcl (impl_metrics.rpt).
++        elif re.search(r"\|\s*URAM\s*\|", stripped):
++            value = parse_vivado_used_from_table_line(stripped)
++            if value is not None:
++                metrics["URAM"] = int(value)
++
+     if metrics["BRAM"] is None:
+         if bram36 is not None or bram18 is not None:
+             metrics["BRAM"] = float(bram36 or 0.0) + 0.5 * float(bram18 or 0.0)
+diff --git a/scripts/python/run_regression_impl.py b/scripts/python/run_regression_impl.py
+index 4c51a85..0db24d5 100644
+--- a/scripts/python/run_regression_impl.py
++++ b/scripts/python/run_regression_impl.py
+@@ -75,6 +75,8 @@ LIMIT_KEYS = {
+     "MAX_FF",
+     "MAX_DSP",
+     "MAX_BRAM",
++    "MIN_URAM",
++    "MAX_URAM",
+ }
+ 
+ @dataclass(frozen=True)
+@@ -359,6 +361,18 @@ def evaluate_impl_result(metrics: dict[str, Any], limits: dict[str, Any]) -> tup
+     if max_bram is not None and bram is not None and bram > max_bram:
+         messages.append(f"BRAM {bram} > MAX_BRAM {max_bram}")
+ 
++    # URAM: con limite pedido y sin el dato en el reporte, falla (no pasa en silencio).
++    min_uram = as_int(limits.get("MIN_URAM"))
++    max_uram = as_int(limits.get("MAX_URAM"))
++    uram = as_int(metrics.get("URAM"))
++
++    if (min_uram is not None or max_uram is not None) and uram is None:
++        messages.append("missing URAM")
++    if min_uram is not None and uram is not None and uram < min_uram:
++        messages.append(f"URAM {uram} < MIN_URAM {min_uram}")
++    if max_uram is not None and uram is not None and uram > max_uram:
++        messages.append(f"URAM {uram} > MAX_URAM {max_uram}")
++
+     if messages:
+         return "FAIL", "; ".join(messages)
+ 
+diff --git a/scripts/python/run_regression_synth.py b/scripts/python/run_regression_synth.py
+index 13b2d00..e8a23fa 100644
+--- a/scripts/python/run_regression_synth.py
++++ b/scripts/python/run_regression_synth.py
+@@ -74,6 +74,8 @@ LIMIT_KEYS = {
+     "MAX_FF",
+     "MAX_DSP",
+     "MAX_BRAM",
++    "MIN_URAM",
++    "MAX_URAM",
+ }
+ 
+ 
+@@ -380,6 +382,18 @@ def evaluate_synth_result(metrics: dict[str, Any], limits: dict[str, Any]) -> tu
+     if max_bram is not None and bram is not None and bram > max_bram:
+         messages.append(f"BRAM {bram} > MAX_BRAM {max_bram}")
+ 
++    # URAM: con limite pedido y sin el dato en el reporte, falla (no pasa en silencio).
++    min_uram = as_int(limits.get("MIN_URAM"))
++    max_uram = as_int(limits.get("MAX_URAM"))
++    uram = as_int(metrics.get("URAM"))
++
++    if (min_uram is not None or max_uram is not None) and uram is None:
++        messages.append("missing URAM")
++    if min_uram is not None and uram is not None and uram < min_uram:
++        messages.append(f"URAM {uram} < MIN_URAM {min_uram}")
++    if max_uram is not None and uram is not None and uram > max_uram:
++        messages.append(f"URAM {uram} > MAX_URAM {max_uram}")
++
+     if messages:
+         return "FAIL", "; ".join(messages)
+ 
+@@ -440,6 +454,7 @@ def write_synth_summary_report(
+         f.write(f"{'FF':<24}: {metrics.get('FF')}\n")
+         f.write(f"{'DSP':<24}: {metrics.get('DSP')}\n")
+         f.write(f"{'BRAM':<24}: {metrics.get('BRAM')}\n")
++        f.write(f"{'URAM':<24}: {metrics.get('URAM')}\n")
+ 
+         f.write("\nARTIFACTS\n")
+         f.write("---------\n")

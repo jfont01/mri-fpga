@@ -68,11 +68,12 @@ Verificadas en simulación:
 
 | Decisión | De qué depende | Opciones | Detalle |
 |---|---|---|---|
-| Cantidad de carriles | presupuesto de 50 ms por trama | P = 4 FFT y M = 4 MAC dan 21 ms; con M = 1 no entra | [02](02_arquitectura.md) |
-| *Corner-turn* | ancho de banda agregado (4b) | URAM en chip (dos puertos: se escribe por filas y se lee por columnas) o DDR por bloques grandes (N½ ≈ 3 KiB) | [02](02_arquitectura.md), §7 |
+| Cantidad de carriles | presupuesto de 50 ms por trama | P = 4 FFT y M = 4 MAC dan 21 ms; con M = 1 no entra | [02](02_arquitectura.md)  *2026-12-05, propuesta F1 de [diseno_fft2d.md](diseno_fft2d.md): un carril por bloque con fases solapadas, 20,97 ms por trama.* |
+| *Corner-turn* | ancho de banda agregado (4b) | URAM en chip (dos puertos: se escribe por filas y se lee por columnas) o DDR por bloques grandes (N½ ≈ 3 KiB) | [02](02_arquitectura.md), §7  *2026-12-05, F2: in situ en las 64 URAM, módulo `corner_turn` listo para sintetizar.* |
 | Tráfico de U'' | ancho de banda agregado | 32 MiB por trama (32 MiB × 20 fps = 640 MiB/s = 671 MB/s). Opciones: guardar S y resolver el 2 × 2 en la PL (16 MiB), submuestrear los mapas e interpolar, bajar la precisión de U'' | [02](02_arquitectura.md), [04 §4.9](04_precision.md) |
 | Orden de la imagen de salida | eficiencia de las ráfagas en DDR | reordenar en el PS o escribir con direcciones bit-reversed | [04 §4.11](04_precision.md) |
 | Puertos HP | caminos independientes al DDRC | HP0 y HP3, lecturas y escrituras separadas | §2 |
+| **Cómo llegan los datos a la DDR** (2026-12-05, **decidido por Julián: (a), precargar N tramas en la DDR**) | H35: la entrada a 20 fps son 335,5 MB/s (2,68 Gb/s) y el KV260 tiene un solo Ethernet de 1 Gb/s (DS986 v1.1) | (a) **precargar N tramas en la DDR** (por microSD o JTAG) y que la PL las recorra a 20 fps: mide el *throughput* de reconstrucción (recomendada); (b) Ethernet a lo que dé (≤ ~6 fps), solo como demostración de punta a punta; (c) USB 3.0: los 4 puertos del KV260 son de *host*, no sirven para que la PC le mande datos | [datasets_reales §9.2](datasets_reales.md) |
 
 ---
 
