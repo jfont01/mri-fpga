@@ -387,6 +387,13 @@ def parse_utilization_report(path: Path) -> dict[str, Any]:
             if value is not None:
                 bram18 = value
 
+        # Fila "URAM" de la seccion Memory. Solo se agrega si aparece, para no pisar
+        # con None el conteo de celdas que escribe run_impl.tcl (impl_metrics.rpt).
+        elif re.search(r"\|\s*URAM\s*\|", stripped):
+            value = parse_vivado_used_from_table_line(stripped)
+            if value is not None:
+                metrics["URAM"] = int(value)
+
     if metrics["BRAM"] is None:
         if bram36 is not None or bram18 is not None:
             metrics["BRAM"] = float(bram36 or 0.0) + 0.5 * float(bram18 or 0.0)

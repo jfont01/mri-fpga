@@ -75,6 +75,8 @@ LIMIT_KEYS = {
     "MAX_FF",
     "MAX_DSP",
     "MAX_BRAM",
+    "MIN_URAM",
+    "MAX_URAM",
 }
 
 @dataclass(frozen=True)
@@ -358,6 +360,18 @@ def evaluate_impl_result(metrics: dict[str, Any], limits: dict[str, Any]) -> tup
 
     if max_bram is not None and bram is not None and bram > max_bram:
         messages.append(f"BRAM {bram} > MAX_BRAM {max_bram}")
+
+    # URAM: con limite pedido y sin el dato en el reporte, falla (no pasa en silencio).
+    min_uram = as_int(limits.get("MIN_URAM"))
+    max_uram = as_int(limits.get("MAX_URAM"))
+    uram = as_int(metrics.get("URAM"))
+
+    if (min_uram is not None or max_uram is not None) and uram is None:
+        messages.append("missing URAM")
+    if min_uram is not None and uram is not None and uram < min_uram:
+        messages.append(f"URAM {uram} < MIN_URAM {min_uram}")
+    if max_uram is not None and uram is not None and uram > max_uram:
+        messages.append(f"URAM {uram} > MAX_URAM {max_uram}")
 
     if messages:
         return "FAIL", "; ".join(messages)
