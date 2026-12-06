@@ -1,0 +1,26 @@
+{
+  "regression_dir": "build/synthesis",
+  "defaults": {
+    "PART_NAME": "xck26-sfvc784-2LV-c",
+    "CLOCK_PERIOD_NS": 5.0,
+    "CLOCK_UNCERTAINTY_NS": 0.05,
+    "limits": {
+      "MIN_URAM": 64,
+      "MAX_URAM": 64,
+      "MAX_BRAM": 0,
+      "MAX_DSP": 0,
+      "MAX_LUT": 3000,
+      "MAX_FF": 3000
+    }
+  },
+  "cases": [
+    { "name": "a_rd8", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 },
+    { "name": "a_rd4", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 4, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 },
+    { "name": "b_rd8", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 1, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 },
+    { "name": "a_rd8_xpm", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 1, "CASCADE_HEIGHT": 0 },
+    { "name": "a_rd8_casc16", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 16 },
+    { "name": "a_rd8_casc32", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 32 },
+    { "name": "a_rd8_casc64", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 64 },
+    { "name": "a_rd12_casc64", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 12, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 64 }
+  ]
+}

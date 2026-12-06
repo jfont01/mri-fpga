@@ -1,0 +1,29 @@
+{
+  "regression_dir": "build",
+  "defaults": {
+    "modes": ["fixed"],
+    "auto_defines": true,
+    "N_CYCLES": 0
+  },
+  "cases": [
+    { "name": "a_16x8", "N1": 16, "N2": 8, "RD_LAT": 2, "ADDR_MODE": 0, "N_COILS": 15, "GAP_PCT": 30, "SEED": 1 },
+    { "name": "b_16x8", "N1": 16, "N2": 8, "RD_LAT": 2, "ADDR_MODE": 1, "N_COILS": 9, "GAP_PCT": 30, "SEED": 2 },
+    { "name": "bs_16x8", "N1": 16, "N2": 8, "RD_LAT": 2, "ADDR_MODE": 2, "N_COILS": 17, "GAP_PCT": 30, "SEED": 3 },
+    { "name": "a_16x8_cont", "N1": 16, "N2": 8, "RD_LAT": 2, "ADDR_MODE": 0, "N_COILS": 8, "SEED": 4 },
+    { "name": "a_16x8_k0max", "N1": 16, "N2": 8, "RD_LAT": 2, "ADDR_MODE": 0, "K0": 15, "N_COILS": 8, "SEED": 5 },
+    { "name": "a_32x8_rd1", "N1": 32, "N2": 8, "RD_LAT": 1, "ADDR_MODE": 0, "N_COILS": 9, "GAP_PCT": 25, "SEED": 6 },
+    { "name": "a_8x16_rd3", "N1": 8, "N2": 16, "RD_LAT": 3, "ADDR_MODE": 0, "N_COILS": 8, "GAP_PCT": 25, "SEED": 7 },
+    { "name": "b_8x16", "N1": 8, "N2": 16, "RD_LAT": 2, "ADDR_MODE": 1, "N_COILS": 13, "GAP_PCT": 25, "SEED": 8 },
+    { "name": "bs_32x8_k2", "N1": 32, "N2": 8, "RD_LAT": 2, "ADDR_MODE": 2, "K0": 2, "N_COILS": 9, "GAP_PCT": 25, "SEED": 9 },
+    { "name": "a_64x32_rd8", "N1": 64, "N2": 32, "RD_LAT": 8, "ADDR_MODE": 0, "N_COILS": 12, "GAP_PCT": 20, "GAP_MAX": 40, "SEED": 10 },
+    { "name": "rst_16x8", "N1": 16, "N2": 8, "RD_LAT": 2, "ADDR_MODE": 0, "N_COILS": 5, "GAP_PCT": 20, "RST_AT": 200, "SEED": 11 },
+    { "name": "rst_16x8_trig", "N1": 16, "N2": 8, "RD_LAT": 3, "ADDR_MODE": 2, "N_COILS": 4, "RST_AT": 115, "SEED": 12 },
+    { "name": "err_16x8", "N1": 16, "N2": 8, "RD_LAT": 2, "ADDR_MODE": 0, "N_COILS": 3, "BAD_COIL": 1, "BAD_SLOT": 3, "BAD_LEN": 60, "SEED": 13 },
+    { "name": "err_64x32", "N1": 64, "N2": 32, "RD_LAT": 4, "ADDR_MODE": 1, "N_COILS": 3, "BAD_COIL": 1, "BAD_SLOT": 1, "BAD_LEN": 100, "GAP_PCT": 10, "SEED": 14 },
+    { "name": "nb18_16x8", "N1": 16, "N2": 8, "NB": 18, "RD_LAT": 2, "ADDR_MODE": 0, "N_COILS": 8, "GAP_PCT": 20, "SEED": 15 },
+    { "name": "nb8_32x16", "N1": 32, "N2": 16, "NB": 8, "RD_LAT": 2, "ADDR_MODE": 1, "N_COILS": 6, "GAP_PCT": 20, "SEED": 16 },
+    { "name": "full_a", "N1": 1024, "N2": 512, "RD_LAT": 8, "ADDR_MODE": 0, "N_COILS": 3, "GAP_PCT": 10, "GAP_MAX": 64, "SEED": 17 },
+    { "name": "full_bs_cont", "N1": 1024, "N2": 512, "RD_LAT": 8, "ADDR_MODE": 2, "N_COILS": 2, "SEED": 18 },
+    { "name": "full_a_k0max", "N1": 1024, "N2": 512, "RD_LAT": 4, "ADDR_MODE": 0, "K0": 1023, "N_COILS": 2, "SEED": 19 }
+  ]
+}
