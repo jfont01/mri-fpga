@@ -14,9 +14,8 @@
     }
   },
   "cases": [
-    { "name": "a_rd8", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 },
-    { "name": "a_rd4", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 4, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 0 },
-    { "name": "a_rd8_casc16", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 16 },
+    { "name": "a_rd8", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 16 },
+    { "name": "a_rd4", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 4, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 16 },
     { "name": "a_rd8_casc64", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 8, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 64 },
     { "name": "a_rd12_casc64", "N1": 1024, "N2": 512, "NB": 16, "RD_LAT": 12, "K0": 0, "ADDR_MODE": 0, "MEM_IMPL": 0, "CASCADE_HEIGHT": 64 }
   ]

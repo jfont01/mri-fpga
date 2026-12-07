@@ -74,8 +74,10 @@
 // CASCADE_HEIGHT: atributo cascade_height de la memoria. 0 o 1 = SIN cascada:
 // Vivado 2024.2 lo toma como pedido explicito (Synth 8-5759, "This RAM won't be
 // implemented using URAM cascade chain") y arma las 64 URAM en paralelo con un
-// mux 64:1 en la fabrica (a_rd8: 2390 LUT y 9818 FF). 16 arma bancos de 16 URAM,
-// uno por region de reloj; 64, una sola cadena.
+// mux 64:1 en la fabrica (2390 LUT y 9818 FF). 16 (default) arma 4 cadenas de 16
+// URAM, una por region de reloj, y un mux 4:1; 64, una sola cadena. Implementado
+// a 200 MHz (2026-12-06): 16 -> WNS +1,587 ns, 301 LUT, 393 FF; 64 -> +0,293 ns
+// (RD_LAT = 8) y +1,426 ns (RD_LAT = 12). Con xpm_memory, 0 si deja decidir a Vivado.
 // -----------------------------------------------------------------------------
 module corner_turn #(
   parameter int N1             = 1024,    // muestras por fila (pasada 1)
@@ -85,7 +87,7 @@ module corner_turn #(
   parameter int K0             = 0,       // muestra de la ultima fila que dispara al lector
   parameter int ADDR_MODE      = 0,       // 0: A; 1: B; 2: B + fftshift en x
   parameter int MEM_IMPL       = 0,       // 0: inferida; 1: xpm_memory_sdpram
-  parameter int CASCADE_HEIGHT = 0        // 0 o 1: sin cascada (mux en la fabrica)
+  parameter int CASCADE_HEIGHT = 16       // 16: 4 cadenas de 16 URAM; 0 o 1: sin cascada
 )(
   input  wire               i_clock,
   input  wire               i_rst,        // sincronico, activo alto
