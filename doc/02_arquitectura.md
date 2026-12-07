@@ -13,7 +13,7 @@
 4. Pasar U a DDR4.
 
 **PL (fabric), en cada trama:**
-1. Por cada bobina: IFFT2D del k-space submuestreado → imagen plegada `y_l`. Pasada por filas (N = 1024), *corner-turn*, pasada por columnas (N = 512). El presupuesto de tiempo (abajo) necesita **P = 4 núcleos FFT en paralelo**; si se reparten por bobinas o dentro de una misma bobina se decide con la medición 4b ([07](07_integracion.md)). *(Hasta el 2026-11-16 decía "en serie sobre un único core", que no entra en el presupuesto.)*
+1. Por cada bobina: IFFT2D del k-space submuestreado → imagen plegada `y_l`. Pasada por filas (N = 1024), *corner-turn*, pasada por columnas (N = 512). **Un núcleo por pasada** (decidido el 2026-12-06, F1): alcanza porque la FFT de la trama n + 1 corre al mismo tiempo que el desplegado de la n (presupuesto, abajo). *(Hasta el 2026-11-16 decía "en serie sobre un único core"; del 2026-11-16 al 2026-12-06, P = 4 núcleos, que salía de sumar las fases en serie.)*
 2. MAC de unfolding: `m̂ = U · y`, una matriz-vector de 2 × 8 por posición alias. No hay divisiones ni sustituciones en tiempo real.
 3. CORDIC para la magnitud `|m̂|`.
 
@@ -42,9 +42,22 @@ A 200 MHz, una muestra o un MAC por ciclo:  41,9 ms / P    y    41,9 ms / M
 | Configuración | FFT | Unfolding | Total | |
 |---|---|---|---|---|
 | P = 4, M = 1 | 10,5 ms | 41,9 ms | 52,4 ms | ✗ no entra |
-| **P = 4, M = 4** | 10,5 ms | 10,5 ms | **21 ms** | ✓ |
+| P = 4, M = 4 | 10,5 ms | 10,5 ms | 21 ms | ✓ |
 
 **El unfolding cuesta lo mismo que la FFT**: paralelizar solo la FFT no alcanza. Los DSP no son la restricción: P = 4 y M = 4 son unos 80 de 1248 (6 %).
+
+**Corrección (2026-12-06, decisión F1 de Julián, [diseno_fft2d.md](diseno_fft2d.md)).** Esta tabla suma las dos fases porque supone que van en serie. Como la FFT y el desplegado usan hardware distinto, pueden trabajar a la vez sobre tramas distintas (la FFT de la n + 1 mientras se despliega la n) y el período es el **máximo** de las fases, no la suma. Con T = 1024 × 512 ciclos = 2,621 ms (cuentas rehechas en Python, iguales al script s1 del agente):
+
+| Configuración | Período | Tramas/s | Margen contra 50 ms | Latencia | Hardware |
+|---|---|---|---|---|---|
+| (b) un núcleo por pasada, un carril de `unfold`, en serie | 9T + 8T = 44,6 ms | 22,4 | 11 % | 44,6 ms | 1× |
+| **(a) lo mismo, con las fases solapadas (decidido)** | **8T = 20,97 ms** | **47,7** | **58 %** | ~44,6 ms | 1× |
+| (c) P = 4 / M = 4 en serie | 11,8 + 10,5 = 22,3 ms | 44,9 | 55 % | 22,3 ms | 2× |
+
+- (a) necesita **3 buffers de A_l en la DDR** (48 MiB): con 2, la FFT de la trama f espera el fin del desplegado de la f − 2 y el período sube a 22,0 ms. `sense_ctrl` maneja un anillo de 3 buffers (la FFT de la trama n arranca cuando el desplegado de la n − 3 liberó el suyo).
+- Tráfico en régimen de (a): 0,8 (k-space) + 0,8 (escritura de A_l) + 0,8 (lectura de A_l) + 1,6 (U'') + 0,1 (imagen) = **4,1 GB/s**, el 24 % de 17,07. (b) llega a 2,5 GB/s de pico; (c), a 5,0 (U'' a 3,2 GB/s, el teórico entero de un puerto HP de 128 b a 200 MHz).
+- Con el desplegado un 10 % más lento por la DDR: (a) 23,1 ms (43 tramas/s), (b) 46,7 ms.
+- **(b) es el primer paso del bring-up de (a)**: mismo datapath y mismos DMA, solo cambia el control. La latencia de ~45 ms no es requisito (el objetivo es *throughput*; Julián, 2026-12-06). (c) queda documentada por si alguna vez importa la latencia.
 
 ### Tráfico por trama 🟡
 
@@ -67,7 +80,7 @@ A 200 MHz, una muestra o un MAC por ciclo:  41,9 ms / P    y    41,9 ms / M
 ### Estrategias de paralelismo (en orden de valor)
 
 1. ***Corner-turn* en chip con URAM** (URAM288 = 4K × 72, dos puertos: se escribe por filas y se lee por columnas en el mismo ciclo). Ahorra una pasada por DDR y evita el acceso con *stride* de 4 KiB. El tile mínimo lo fija N½ (§7): tiene que ser bastante más grande que 3 KiB.
-   - *2026-12-05:* recomendación del borrador [diseno_fft2d.md](diseno_fft2d.md) (F1, F2): un carril por bloque con fases solapadas da una trama cada 8T = 20,97 ms (47,7 tramas/s; 23,07 ms si `unfold` va un 10 % más lento por la DDR), con 3 buffers de A_l en la DDR; el corner-turn in situ quedó implementado como el módulo `corner_turn` (sin sintetizar todavía). ⏳ A confirmar por Julián.
+   - *2026-12-06, decidido (F1, F2):* un carril por bloque con fases solapadas (una trama cada 8T = 20,97 ms, 3 buffers de A_l en la DDR) y el corner-turn in situ de un carril en las 64 URAM: el módulo `corner_turn`, implementado a 200 MHz con cascada de 16 (WNS +1,587 ns; [05 §5.9](05_verificacion.md)). Los dos carriles con bancos por paridad (abajo) quedan para la opción (c).
    - **Capacidad.** Una bobina son 1024 × 512 × 4 B = **2 MiB**, que es justo lo que dan las 64 URAM guardando dos muestras de 32 bits en cada palabra de 72 (64 × 4096 × 64 bits = 2 MiB). **No entra un ping-pong de bobinas completas**: son 4 MiB, contra 2,25 MiB de URAM (64 × 288 Kib) + 0,63 MiB de BRAM (144 × 36 Kib). Verificado en NumPy (2026-11-16).
    - Opciones: una transpuesta *in situ* (alternando el orden de direcciones entre tramas, para escribir la bobina nueva donde se va leyendo la anterior), un *corner-turn* por bloques, o hacerlo en DDR.
    - **Estudio del 2026-11-19 (H33, verificado en NumPy a tamaño real):**

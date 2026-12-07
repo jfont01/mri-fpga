@@ -10,13 +10,13 @@
 
 | # | Decisión | Recomendación | Estado de la verificación |
 |---|---|---|---|
-| F1 | Paralelismo | **Un carril por bloque** (un núcleo por pasada, un `unfold`, un CORDIC) y **fases solapadas**: la FFT de la trama n + 1 mientras `unfold` despliega la n | s1: 8T = 20,97 ms por trama en régimen (47,7 tramas/s), 3 buffers de A_l |
+| F1 | Paralelismo | **Un carril por bloque** (un núcleo por pasada, un `unfold`, un CORDIC) y **fases solapadas**: la FFT de la trama n + 1 mientras `unfold` despliega la n. ✅ **Decidido por Julián (2026-12-06)**, con (b) en serie como primer paso del bring-up; la latencia (~45 ms) no es requisito | s1: 8T = 20,97 ms por trama en régimen (47,7 tramas/s), 3 buffers de A_l; cuentas rehechas por Claude |
 | F2 | Memoria del corner-turn | **In situ en las 64 URAM288**, una bobina entera, **2 muestras por palabra** (64 de 72 bits), escritura de media palabra con BWE | s2, s5, s6; RTL `corner_turn` en sim (vm 19/19, tamaño completo con 3 bobinas) |
 | F3 | Arranque del lector | **Disparo en la muestra K0 = 0 de la última fila** de la bobina | s1, s6: RAW ≥ 512, WAR = 1023; acepta cualquier hueco entre filas |
-| F4 | Generador de direcciones | **A (rotación de 19 bits, período 19)**, hecho como tabla: contador de fase + mux de 19 entradas por bit | s2, s6, gtest y vm del RTL (también B y B + fftshift) |
-| F5 | Orden, fftshift, fastMRI | **Nada en el datapath**: bit-reverso de los dos ejes y fftshift absorbidos en U'' y en las direcciones de escritura de la imagen; mapas en la grilla del hardware | s3, s4 |
-| F6 | Primitiva y latencia de lectura | **Memoria inferida** (`ram_style = "ultra"`, escrita como la plantilla de `xpm_memory` de 2024.2), **RD_LAT = 8**; XPM y `cascade_height = 16` como plan B | sim y vm; **sin sintetizar** (lo corre Julián) |
-| F7 | Salida hacia `unfold` | A_l a la DDR por bobina (coil-major); **coil reorder** por bloques de B = 1024 posiciones (8 trozos de 4 KiB, BRAM ping-pong de 64 KiB); U'' en `pos_coil_a`; imagen por columnas de 2 KiB | s4 |
+| F4 | Generador de direcciones | **A (rotación de 19 bits, período 19)**, hecho como tabla: contador de fase + mux de 19 entradas por bit. ✅ **Decidido por Julián (2026-12-06)**: implementado a 200 MHz dentro de `a_rd8_casc16` (301 LUT el módulo entero; el camino crítico no es el generador) | s2, s6, gtest y vm del RTL (también B y B + fftshift); implementación |
+| F5 | Orden, fftshift, fastMRI | **Nada en el datapath**: bit-reverso de los dos ejes y fftshift absorbidos en U'' y en las direcciones de escritura de la imagen; mapas en la grilla del hardware. ✅ **Decidido por Julián (2026-12-06)**: la PC hace S_hw = ifftshift(S) (mapas en la PC, opción A); el escritor usa X = x ⊕ 512, Y = p + 512·(1 − a); con líneas pares no hace falta el (−1)^a en U | s3, s4; identidad y direcciones rehechas por Claude en NumPy (N = 64 y 1024, error 4·10⁻¹⁵; reconstrucción exacta) |
+| F6 | Primitiva y latencia de lectura | **Memoria inferida** (`ram_style = "ultra"`, escrita como la plantilla de `xpm_memory` de 2024.2), **RD_LAT = 8**, **`cascade_height = 16`** (decidido por Julián el 2026-12-06 con la implementación: WNS +1,587 ns, 301 LUT, 393 FF; con 0 no se arma la cascada, H40) | sim, vm, síntesis e implementación ([05 §5.9](05_verificacion.md)) |
+| F7 | Salida hacia `unfold` | A_l a la DDR por bobina (coil-major); **coil reorder** por bloques de B = 1024 posiciones (8 trozos de 4 KiB, BRAM ping-pong de 64 KiB); U'' en `pos_coil_a`; imagen por columnas de 2 KiB. ✅ **Decidido por Julián (2026-12-06)**: B es un parámetro (1024 por default, 2048 si la 4b lo pide); la imagen `[RO][PE]` es la orientación de fastMRI (no hay que transponer) | s4; orientación verificada contra `reconstruction_rss` |
 | F8 | Presupuesto | HP0 1,6 GB/s (lecturas), HP1 1,6 (U''), HP3 0,9 (escrituras): 4,1 GB/s = 24 % de 17,07; 132 MiB de DDR; ~34 RAMB36; 64 URAM (100 %); 40 DSP | s5 (cuentas) |
 | F9 | `sense_ctrl` | secuencia por trama con 3 buffers de A_l; reset síncrono de la `fft2d` (núcleos + corner-turn); errores pegajosos | diseño, sin código |
 | F10 | Si no entra o no cierra | RD_LAT mayor → bancos por región de reloj (`cascade_height = 16`) → primitivas a mano → corner-turn en DDR por bloques | números en s5 |
@@ -172,6 +172,8 @@ Alternativa para A_l: la `fft2d` escribe "por bloques" ([b][l][B], trozos de 4 K
 
 **Imagen x-major:** la DDR queda con m^T; el PS (o el visor) la lee transpuesta. Escribirla y-major pediría escrituras de 2 bytes con stride de 2 KiB (un millón de transacciones por trama): no. ⏳ A confirmar con Julián.
 
+*2026-12-06 (Claude, decidido con Julián):* "transpuesta" es solo respecto del k-space (`[PE][RO]` en la DDR). La imagen queda `[RO][PE]` (RO en las filas), que es **la orientación de fastMRI**: la RSS de fastMRI calculada como `[RO][PE]` coincide con `reconstruction_rss` con correlación 1,0000 (T2 `AXT2_200_2000544` y FLAIR `AXFLAIR_200_6002471`, corte 7; la transpuesta da 0,40 y 0,76). Se lee tal cual. Para mostrarla: los píxeles de la grilla de 1024 no son cuadrados (RO 440 mm / 1024 = 0,43 mm; PE ~220 mm / 1024 = 0,22 mm, con el sobremuestreo mantenido), y el objeto ocupa la mitad central del RO: la conversión a 8 bits de la demo recorta esas 512 filas y las duplica.
+
 ---
 
 ## 5. Presupuesto
@@ -238,14 +240,14 @@ Otros riesgos:
 
 ## 8. Preguntas para Julián
 
-1. **F1:** ¿un carril con fases solapadas (20,97 ms por trama, 3 buffers de A_l) en vez de P = 4 / M = 4? Si sí, hay que actualizar [02](02_arquitectura.md) y el diagrama.
-2. **F2 / F6:** ¿se acepta usar el 100 % de la URAM para el corner-turn? (Depende de la síntesis de `corner_turn`.)
-3. **F4:** ¿generador A (no cambia nada de lo verificado) o B (más barato, x natural, pero cambia U'' y los modelos)?
-4. **F5:** ¿los mapas se calculan en el PS con la misma IDFT sin shifts que el hardware? Corregir [datasets_reales.md](datasets_reales.md) §3.8 (la convención de fastMRI cambia los cuadrantes).
-5. **F7:** imagen x-major (transpuesta) en la DDR: ¿la lee así el PS / el visor?
-6. **F7:** ¿coil reorder con trozos de 4 KiB (B = 1024) o esperar a la medición 4b?
-7. **F9:** ¿`i_rst` en `unfold` y `cordic_mag`?
-8. **RD_LAT:** ¿algún límite de latencia que no estoy viendo? (Para mí es libre.)
+1. ~~**F1:** ¿un carril con fases solapadas (20,97 ms por trama, 3 buffers de A_l) en vez de P = 4 / M = 4? Si sí, hay que actualizar [02](02_arquitectura.md) y el diagrama.~~ **Sí (2026-12-06)**; 02 y el diagrama de estado, actualizados.
+2. ~~**F2 / F6:** ¿se acepta usar el 100 % de la URAM para el corner-turn? (Depende de la síntesis de `corner_turn`.)~~ **Sí (2026-12-06)**: implementado a 200 MHz con cascada de 16.
+3. ~~**F4:** ¿generador A (no cambia nada de lo verificado) o B (más barato, x natural, pero cambia U'' y los modelos)?~~ **A (2026-12-06).**
+4. ~~**F5:** ¿los mapas se calculan en el PS con la misma IDFT sin shifts que el hardware? Corregir [datasets_reales.md](datasets_reales.md) §3.8 (la convención de fastMRI cambia los cuadrantes).~~ **Los calcula la PC y los pasa a la grilla del hardware con ifftshift (2026-12-06)**; §3.8 ya corregido (H36). ⏳ Verificarlo de punta a punta en la cadena con datos reales.
+5. ~~**F7:** imagen x-major (transpuesta) en la DDR: ¿la lee así el PS / el visor?~~ **Sí: es la orientación de fastMRI (2026-12-06).**
+6. ~~**F7:** ¿coil reorder con trozos de 4 KiB (B = 1024) o esperar a la medición 4b?~~ **B parámetro, 1024 por default; la 4b elige (2026-12-06).**
+7. ~~**F9:** ¿`i_rst` en `unfold` y `cordic_mag`?~~ **En `unfold` sí, en `cordic_mag` no (2026-12-06).** `unfold` guarda el contador de bobinas `r_l` entre tramas: después de un aborto a mitad de una posición cierra mal 2 posiciones y prende `o_err` en una trama sana; el reset limpia `r_l` y los valid (~7 FF, sin tocar los registros de datos ni los DSP). `cordic_mag` es un pipeline puro con el valid como registro de desplazamiento: se vacía solo en 14 ciclos. Se hace junto con el RTL de la `fft2d`. La secuencia de `sense_ctrl` (anillo de 3 buffers, PS o PL) se decide al llegar a ese bloque.
+8. ~~**RD_LAT:** ¿algún límite de latencia que no estoy viendo? (Para mí es libre.)~~ **RD_LAT = 8 (2026-12-06)**; la latencia de la cadena no es requisito.
 
 ## 9. Plan
 
