@@ -54,8 +54,10 @@ def study_slice(task):
     h = fio.read_header(path)
     k = fio.read_slice(path, s)
     nz = int((np.abs(k).max(axis=(0, 1)) > 0).sum())             # columnas de PE con datos
-    fa = prep.prepare_frame(k, h.pe_measured, N_VIRTUAL, crop_os=False)
-    fb = prep.prepare_frame(k, h.pe_measured, N_VIRTUAL, crop_os=True)
+    # regla de antes (pico a 0,9), la del estudio del 2026-12-05 (datasets_reales sec. 9.3); con la
+    # regla B el sigma minimo de la poblacion es el mismo (4,74 LSB con el RO sobremuestreado, sec. 9.4)
+    fa = prep.prepare_frame(k, h.pe_measured, N_VIRTUAL, crop_os=False, masks=None)
+    fb = prep.prepare_frame(k, h.pe_measured, N_VIRTUAL, crop_os=True, masks=None)
     row = dict(file=h.name, slice=s, group=group_of(h.acquisition), acq=h.acquisition, system=h.system,
                field_t=round(h.field_t, 2), coils=h.coils, ro=h.ro, pe=h.pe, pe_measured=h.pe_measured,
                pe_nonzero=nz, energy8=round(fa.energy, 5), band_ratio=round(fa.band_ratio, 4))

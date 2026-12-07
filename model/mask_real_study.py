@@ -5,7 +5,11 @@ mask_real_study.py -- mascaras de la IFFT 2D (SCALE_MASK de las dos pasadas) con
 Para cada corte (fastmri_io.list_files) arma la trama de entrada del FPGA con
 fastmri_prep.prepare_frame (8 virtuales, 1024 x 512, Q1.15, sobremuestreo del RO mantenido)
 y la pasa por el modelo bit a bit de la fft2d (fft1d_r22sdf_fxp, nucleo 20/18/16,
-ROUND_CONV = 1, como fft2d_mask_study). Por cada par de mascaras mide:
+ROUND_CONV = 1, como fft2d_mask_study). La ganancia g_l de cada virtual sale de:
+  --gain B    (default) la regla B de fastmri_prep con las mascaras que se estudian: pico del
+              k-space a 0,9 y g_l bajado si algun pico de etapa pasaria 0,95 (sec. 9.4);
+  --gain pico la regla de antes (pico del k-space a 0,9), la de la corrida 1 de sec. 9.4.
+Por cada par de mascaras mide:
 
   - saturaciones de cada pasada (tienen que ser 0) y el margen
         margen = 20 log10(1 / pico),  pico = max |componente| / fondo de escala en la pasada;
@@ -18,7 +22,7 @@ ROUND_CONV = 1, como fft2d_mask_study). Por cada par de mascaras mide:
     por bobina virtual; se informa la peor.
 
 Uso:
-    python3 model/mask_real_study.py datasets/fastmri/brain_multicoil_val --csv <x.csv> [--masks 801,384 641,384] [--workers 4]
+    python3 model/mask_real_study.py datasets/fastmri/brain_multicoil_val --csv <x.csv> [--masks 801,384 641,384] [--gain B|pico] [--workers 4]
 """
 from __future__ import annotations
 
@@ -68,10 +72,10 @@ def run_fft2d(qr, qi, m1, m2):
 
 
 def study_slice(task):
-    path, s, masks = task
+    path, s, masks, gain = task
     h = fio.read_header(path)
     k = fio.read_slice(path, s)
-    fr = prep.prepare_frame(k, h.pe_measured)
+    fr = prep.prepare_frame(k, h.pe_measured, masks=None)       # regla de antes: define el crecimiento
     qr, qi = prep.unpack_words(fr.words)                         # [l][PE][RO] = k_hw [l, k', r]
     xq = (qr + 1j * qi) / FS
     # franja de aire en x (RO). La salida del hardware (sin shifts) tiene los cuadrantes cambiados
@@ -88,6 +92,13 @@ def study_slice(task):
     row.update({f"p2_s{j}": round(float(v), 5) for j, v in enumerate(pk2)})
     for m1, m2 in masks:
         s1, s2 = popcount(m1, 10), popcount(m2, 9)
+        if gain == "B":                                          # g_l de la regla B con estas mascaras
+            fb = prep.prepare_frame(k, h.pe_measured, masks=(m1, m2))
+            qr, qi = prep.unpack_words(fb.words)
+            xq = (qr + 1j * qi) / FS
+            cut, sig = float(fb.cut_db.max()), float(fb.sigma_lsb.min())
+        else:
+            cut, sig = 0.0, float(fr.sigma_lsb.min())
         a, st1, st2 = run_fft2d(qr, qi, m1, m2)
         gold = np.swapaxes(R.fft2d_golden(xq, s1, s2), 1, 2)      # [l, x, p]
         e = a - gold
@@ -96,7 +107,8 @@ def study_slice(task):
         marg = 10 * np.log10(p_th / p_e)
         tag = f"{m1}_{m2}"
         pk1, pk2 = max(st1.peak.values()), max(st2.peak.values())
-        row.update({f"sat1_{tag}": st1.total_sat, f"sat2_{tag}": st2.total_sat,
+        row.update({f"cut_db_{tag}": round(cut, 2), f"sigma_min_{tag}": round(sig, 3),
+                    f"sat1_{tag}": st1.total_sat, f"sat2_{tag}": st2.total_sat,
                     f"margin1_db_{tag}": round(float(-20 * np.log10(pk1)), 3),
                     f"margin2_db_{tag}": round(float(-20 * np.log10(pk2)), 3),
                     f"noise_margin_db_{tag}": round(float(marg.min()), 3),
@@ -127,7 +139,11 @@ def summarize(rows, masks):
         w2 = min(rows, key=lambda r: r[f"margin2_db_{t}"])
         wn = min(rows, key=lambda r: r[f"noise_margin_db_{t}"])
         print(f"mascaras {m1} / {m2} (S1 = {popcount(m1, 10)}, S2 = {popcount(m2, 9)}):")
-        print(f"  saturaciones: pasada 1 {s1}, pasada 2 {s2} (componentes, en todos los cortes)")
+        print(f"  saturaciones: pasada 1 {s1}, pasada 2 {s2} (componentes, en todos los cortes); "
+              f"cortes que saturan: {sum(r[f'sat1_{t}'] + r[f'sat2_{t}'] > 0 for r in rows)}")
+        cuts = np.array([r[f"cut_db_{t}"] for r in rows])
+        print(f"  g_l bajado (regla B) en {int((cuts > 0.01).sum())} cortes, maximo {cuts.max():.1f} dB; "
+              f"sigma de entrada minimo {min(r[f'sigma_min_{t}'] for r in rows):.2f} LSB")
         print(f"  margen pasada 1: min {min(g1):.2f} dB ({w1['file']} c{w1['slice']}), mediana {np.median(g1):.2f}")
         print(f"  margen pasada 2: min {min(g2):.2f} dB ({w2['file']} c{w2['slice']}), mediana {np.median(g2):.2f}")
         print(f"  error de la FFT por debajo del ruido termico: min {min(nm):.1f} dB ({wn['file']} c{wn['slice']}, "
@@ -148,6 +164,7 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--max-files", type=int, default=0)
     ap.add_argument("--slices", default="all", help="all o mid (solo el corte del medio de cada archivo)")
+    ap.add_argument("--gain", choices=("B", "pico"), default="B", help="regla de g_l (ver arriba)")
     a = ap.parse_args()
     masks = [tuple(int(x) for x in m.split(",")) for m in a.masks]
     files = fio.list_files(a.data_dir)[:a.max_files or None]
@@ -155,8 +172,8 @@ def main() -> int:
     for f in files:
         n = fio.read_header(f).slices
         for s in ([n // 2] if a.slices == "mid" else range(n)):
-            tasks.append((str(f), s, masks))
-    print(f"{len(files)} archivos, {len(tasks)} cortes, mascaras {masks}, {a.workers} procesos", flush=True)
+            tasks.append((str(f), s, masks, a.gain))
+    print(f"{len(files)} archivos, {len(tasks)} cortes, mascaras {masks}, regla de g_l {a.gain}, {a.workers} procesos", flush=True)
     t0 = time.time()
     rows = []
     with ProcessPoolExecutor(a.workers) as ex:
