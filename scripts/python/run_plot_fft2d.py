@@ -99,12 +99,14 @@ def load_dat_raw(path: Path) -> np.ndarray:
     return np.loadtxt(path, dtype=np.int64, ndmin=1)
 
 
-def load_valid(d: Path, prefix: str, nbf: int):
+def load_valid(d: Path, prefix: str, nbf: int, start: int = 0):
+    """Muestras validas desde el ciclo start (con RST_CYCLE, la corrida de despues del reset)."""
     v = load_dat_raw(d / f"{prefix}_valid.dat").astype(bool)
     re = load_dat_raw(d / f"{prefix}_re.dat")
     im = load_dat_raw(d / f"{prefix}_im.dat")
     n = min(len(v), len(re), len(im))
-    v, re, im = v[:n], re[:n], im[:n]
+    v, re, im = v[:n].copy(), re[:n], im[:n]
+    v[:start] = False
     return re[v], im[v], (re[v] + 1j * im[v]) / float(2 ** nbf)
 
 
@@ -431,8 +433,12 @@ def from_case(module_dir, case_dir, name, params, src, coil, all_coils):
             print(f"  [SKIP] {name} ({src}): no existe {d}")
             return False
 
-    qr, qi, k = load_valid(in_dir, "i", cfg["nbf_in"])
-    _, _, a = load_valid(out_dir, "o", cfg["nbf_out"])
+    # RST_CYCLE > 0: i_rst en ese ciclo y la entrada entera otra vez desde el siguiente
+    # (fft2d_tb.cpp); lo de antes del reset no se plotea.
+    rst = as_int(params.get("RST_CYCLE"), 0)
+    t0 = rst + 1 if rst > 0 else 0
+    qr, qi, k = load_valid(in_dir, "i", cfg["nbf_in"], t0)
+    _, _, a = load_valid(out_dir, "o", cfg["nbf_out"], t0)
     t = cfg["n1"] * cfg["n2"]
     L = min(len(k), len(a)) // t
     if L == 0:
@@ -441,7 +447,7 @@ def from_case(module_dir, case_dir, name, params, src, coil, all_coils):
     if len(a) != len(k):
         print(f"  [WARN] {name} ({src}): {len(k)} muestras de entrada y {len(a)} de salida")
     last_path = out_dir / "o_last.dat"
-    n_last = int(load_dat_raw(last_path).sum()) if last_path.is_file() else -1
+    n_last = int(load_dat_raw(last_path)[t0:].sum()) if last_path.is_file() else -1
 
     k_all = k[:L * t].reshape(L, cfg["n2"], cfg["n1"])
     a_hw = a[:L * t].reshape(L, cfg["n1"], cfg["n2"])

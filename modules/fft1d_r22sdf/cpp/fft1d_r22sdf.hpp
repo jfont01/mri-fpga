@@ -330,7 +330,16 @@ public:
 
     /*
      * Ports
+     *
+     * i_rst: sincronico, activo alto, como en el RTL (fft1d_r22sdf.v y sus
+     * submodulos). Lleva a 0 los contadores, las direcciones de las lineas de
+     * retardo, los valid, los registros de control y los registros de datos que
+     * el RTL resetea (bf1_do, bf2_do, twiddles, suma del cmul, bypass, mu_do y la
+     * salida de la etapa final). NO toca las lineas de retardo (delay_line no
+     * tiene reset; en el ciclo del reset se escriben igual) ni el registro de la
+     * linea de 1 de la etapa final. Con i_rst = 0 el modelo es el de siempre.
      */
+    rtl::InPort<bit_t> i_rst;
     rtl::InPort<bit_t> i_valid;
     rtl::InPort<in_t>    i_re;
     rtl::InPort<in_t>    i_im;
@@ -446,6 +455,7 @@ public:
 
         r_out_count.set_initial_value(0);
 
+        i_rst   = bit_t(false);
         o_valid = bit_t(false);
         o_last  = bit_t(false);
         o_re    = out_t(0);
@@ -576,6 +586,11 @@ public:
         // --- contador de salida (para o_last) ---
         const bool v = fin_valid();
         r_out_count.i = v ? ((r_out_count.o + 1) % n_) : r_out_count.o;
+
+        // --- reset sincronico: pisa lo calculado arriba (las lineas ya se escribieron) ---
+        if (i_rst.value().to_bool()) {
+            apply_reset();
+        }
     }
 
     // --- estado expuesto para trazado del vm ---
@@ -648,6 +663,54 @@ public:
     };
 
 private:
+    // Lo que el RTL resetea (if (i_rst) ... en fft1d_r22sdf.v, fft1d_r22sdf_unit.v,
+    // fft1d_r22sdf_tail.v, btfly_bf2i(i).v y cmul.v con PIPE = 1).
+    void apply_reset()
+    {
+        for (int u = 0; u < n_units_; ++u) {
+            Unit& q = unit_[u];
+            q.di_count.i  = 0;
+            q.addr1.i     = 0;
+            q.addr2.i     = 0;
+            q.bf1_sp_en.i = false;
+            q.bf1_count.i = 0;
+            q.bf1_do_re.i = data_t(0);
+            q.bf1_do_im.i = data_t(0);
+            q.bf2_bf.i    = false;
+            q.bf2_start.i = false;
+            q.bf2_sp_en.i = false;
+            q.bf2_count.i = 0;
+            q.bf2_do_re.i = data_t(0);
+            q.bf2_do_im.i = data_t(0);
+            q.bf2_do_en.i = false;
+            if (q.has_mult) {
+                q.tw_re.i = tw_t(0);
+                q.tw_im.i = tw_t(0);
+                q.mu_en.i = false;
+                if (cmul_pipe_) {
+                    q.mp_re.i       = 0.0;
+                    q.mp_im.i       = 0.0;
+                    q.bf2_do_d_re.i = data_t(0);
+                    q.bf2_do_d_im.i = data_t(0);
+                    q.mu_en_d.i     = false;
+                    q.bf2_do_en_d.i = false;
+                }
+                q.mu_do_re.i = data_t(0);
+                q.mu_do_im.i = data_t(0);
+                q.mu_do_en.i = false;
+            }
+        }
+        if (has_tail_) {
+            tail_.di_count.i = 0;
+            tail_.sp_en.i    = false;
+            tail_.count.i    = 0;
+            tail_.do_re.i    = data_t(0);   // dl_re / dl_im: delay_line de 1, sin reset
+            tail_.do_im.i    = data_t(0);
+            tail_.do_en.i    = false;
+        }
+        r_out_count.i = 0;
+    }
+
     // Salida de la cadena: la etapa final si existe, si no la ultima unidad.
     bool fin_valid() const
     {

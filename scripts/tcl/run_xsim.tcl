@@ -98,7 +98,8 @@ foreach arg [lrange $argv 2 end] {
         # Los paths del JSON son relativos al directorio del módulo.
         # XSIM se ejecuta desde build/<case>/simulation/xsim, por lo que
         # deben convertirse a absolutos antes de pasarlos como defines.
-        if {[string match "*_TW_DIR" $key] && [file pathtype $value] ne "absolute"} {
+        # Claves <MOD>_TW_DIR y, en la fft2d, <MOD>_TW_DIR1 / _TW_DIR2.
+        if {[regexp {_TW_DIR[0-9]*$} $key] && [file pathtype $value] ne "absolute"} {
             set value [file normalize [file join $module_dir $value]]
 
             # Dos convenciones de nombres: una ROM por nucleo (tw_re.mem, R2^2SDF)

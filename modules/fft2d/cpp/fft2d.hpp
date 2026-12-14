@@ -36,6 +36,13 @@
 // la frontera 2 pone el dato en 0 cuando no hay valid (como el nucleo 1 a su
 // salida): el nucleo 2 ve ceros en los huecos entre bobinas, igual que antes.
 //
+// i_rst (sincronico, activo alto; rtl/fft2d.v): va a los dos nucleos y al
+// corner_turn, y lleva a 0 los valid de las fronteras y el contador de salida
+// (los datos de las fronteras no se resetean). La muestra del ciclo del reset
+// se descarta. Despues del reset la fft2d arranca como recien configurada: la
+// memoria tiene basura de antes, pero el lector solo lee lo que escribio la
+// bobina actual y el generador vuelve a la fase 0.
+//
 // Latencia hasta el primer o_valid, con la misma convencion que el modelo 1D
 // (la muestra 0 entra antes del flanco 0; una salida "en el ciclo c" esta
 // despues del flanco c). Con esa convencion un registro solo tiene latencia 0 y
@@ -260,6 +267,7 @@ public:
     /*
      * Ports
      */
+    rtl::InPort<bit_t> i_rst;        // sincronico, activo alto
     rtl::InPort<bit_t> i_valid;
     rtl::InPort<in_t>  i_re;
     rtl::InPort<in_t>  i_im;
@@ -306,6 +314,7 @@ public:
         b2_data.set_initial_value(sample_t{});
         out_count.set_initial_value(0);
 
+        i_rst   = bit_t(false);
         o_valid = bit_t(false);
         o_last  = bit_t(false);
         o_re    = out_t(0);
@@ -315,20 +324,23 @@ public:
 
     void combinational() override
     {
+        const bit_t rst = i_rst.value();
+
         // nucleo 1: los puertos de entrada del top
+        core1_.i_rst   = rst;
         core1_.i_valid = i_valid.value();
         core1_.i_re    = i_re.value();
         core1_.i_im    = i_im.value();
         core1_.combinational();
 
-        // corner_turn: la frontera 1. Sin reset por ahora (i_rst = 0): el
-        // modelo 1D no tiene i_rst; el de la fft2d llega con el RTL.
-        ct_.i_rst   = bit_t(false);
+        // corner_turn: la frontera 1
+        ct_.i_rst   = rst;
         ct_.i_valid = bit_t(b1_valid.o);
         ct_.i_data  = b1_data.o;
         ct_.combinational();
 
         // nucleo 2: la frontera 2 (out_t -> in_t, exacto: static_assert arriba)
+        core2_.i_rst   = rst;
         core2_.i_valid = bit_t(b2_valid.o);
         core2_.i_re    = in_t(b2_data.o.re);
         core2_.i_im    = in_t(b2_data.o.im);
@@ -361,6 +373,13 @@ public:
         // contador de salida
         if (core2_.o_valid.value().to_bool()) {
             out_count.i = (out_count.o == t_ - 1) ? 0 : out_count.o + 1;
+        }
+
+        // reset sincronico (los nucleos y el corner_turn lo ven por su puerto)
+        if (i_rst.value().to_bool()) {
+            b1_valid.i  = false;
+            b2_valid.i  = false;
+            out_count.i = 0;
         }
     }
 

@@ -7,7 +7,7 @@
 // streaming, una muestra por ciclo y sin huecos, y despues idle para drenar.
 // Vuelca con VectorTraceFiles:
 //
-//   simulation/vectors/stimuli/in_ports/{i_valid,i_re,i_im}.dat
+//   simulation/vectors/stimuli/in_ports/{i_rst,i_valid,i_re,i_im}.dat
 //   simulation/vectors/expected/out_ports/{o_valid,o_last,o_re,o_im,o_err}.dat
 //   simulation/vectors/expected/out_ports/{ct_w_cnt,ct_r_cnt,out_count}.o.dat
 //
@@ -17,6 +17,15 @@
 //
 // N_CYCLES = 0 (default del JSON): automatico, latencia + N_COILS * T + 8, que
 // alcanza justo para la ultima muestra de la ultima bobina.
+//
+// RST_CYCLE (FFT2D_RST_CYCLE, default 0 = sin reset): la entrada corre desde el
+// ciclo 0 hasta RST_CYCLE - 1, en RST_CYCLE va i_rst = 1 CON i_valid = 1 y la
+// muestra que tocaba (el reset manda y la descarta; asi el reset tiene que
+// borrar el contador de entrada del nucleo 1, que con un hueco se limpia solo)
+// y desde RST_CYCLE + 1 la entrada entera otra vez, desde la bobina 0. El chequeo de
+// tiempos cuenta solo lo que sale despues del reset (primer o_valid en
+// RST_CYCLE + 1 + latencia); lo de antes queda en los vectores y el vm lo
+// compara igual.
 //
 // Semantica de muestreo (igual que los otros tb): por cada ciclo se fija la
 // entrada, se avanza sim.cycle() y se muestrea. La linea c tiene la entrada
@@ -34,6 +43,10 @@
 #include <string>
 
 namespace fs = std::filesystem;
+
+#ifndef FFT2D_RST_CYCLE
+#define FFT2D_RST_CYCLE 0
+#endif
 
 namespace fft2d_tb {
 
@@ -84,7 +97,12 @@ void run_tb(const tb_args& args)
     const int  n_coils = FFT2D_N_COILS;
     const long t       = p.frame();
     const long n_in    = t * n_coils;
-    const long n_cycles = args.n_cycles > 0 ? args.n_cycles : p.latency() + n_in + 8;
+    const long rst_at   = FFT2D_RST_CYCLE;              // 0: sin reset
+    const long t0       = rst_at > 0 ? rst_at + 1 : 0;  // arranque de la corrida que se chequea
+    const long n_cycles = args.n_cycles > 0 ? args.n_cycles : t0 + p.latency() + n_in + 8;
+    if (rst_at < 0) {
+        throw std::runtime_error("RST_CYCLE tiene que ser >= 0");
+    }
 
     const fft2d_stimulus::KSpace ks = fft2d_stimulus::generate(p, n_coils);
 
@@ -97,6 +115,7 @@ void run_tb(const tb_args& args)
 
     rtl::VectorTraceFiles vectors(args.case_dir);
 
+    vectors.add_in_port("i_rst",   dut.i_rst);
     vectors.add_in_port("i_valid", dut.i_valid);
     vectors.add_in_port("i_re",    dut.i_re);
     vectors.add_in_port("i_im",    dut.i_im);
@@ -113,14 +132,17 @@ void run_tb(const tb_args& args)
 
     std::cout << "[fft2d_tb] stimulus: " << fft2d_stimulus::type_name()
               << "  N1=" << p.n1() << " N2=" << p.n2() << " coils=" << n_coils
-              << " n_cycles=" << n_cycles << "\n";
+              << " n_cycles=" << n_cycles << " rst_cycle=" << rst_at << "\n";
 
     long first_valid = -1, last_valid = -1, n_valid = 0, n_last = 0, n_err = 0;
 
+    long n_valid_pre = 0;
     for (long c = 0; c < n_cycles; ++c) {
-        if (c < n_in) {
-            const long l = c / t;
-            const long i = c % t;
+        const bool rst = (rst_at > 0 && c == rst_at);
+        const long k   = rst ? rst_at % n_in : (c < t0 ? c : c - t0);   // muestra de la entrada
+        if (k < n_in) {
+            const long l = k / t;
+            const long i = k % t;
             dut.i_valid = fft2d::bit_t(true);
             dut.i_re    = ks[l][2 * i];
             dut.i_im    = ks[l][2 * i + 1];
@@ -130,16 +152,21 @@ void run_tb(const tb_args& args)
             dut.i_re    = in_t(0);
             dut.i_im    = in_t(0);
         }
+        dut.i_rst = fft2d::bit_t(rst);
 
         sim.cycle();
         vectors.sample(sim);
 
-        if (dut.o_valid.value().to_bool()) {
+        const bool after = (c >= t0);
+        if (dut.o_valid.value().to_bool() && !after) {
+            ++n_valid_pre;
+        }
+        if (dut.o_valid.value().to_bool() && after) {
             if (first_valid < 0) first_valid = c;
             last_valid = c;
             ++n_valid;
         }
-        if (dut.o_last.value().to_bool()) ++n_last;
+        if (after && dut.o_last.value().to_bool()) ++n_last;
         if (dut.o_err.value().to_bool()) ++n_err;
     }
 
@@ -148,13 +175,13 @@ void run_tb(const tb_args& args)
      * las muestras, la primera en la latencia de la formula y un o_last por
      * bobina. Con N_CYCLES fijo puede ser a proposito mas corto: solo avisa.
      */
-    const bool timing_ok = (n_valid == n_in) && (n_last == n_coils) && (first_valid == p.latency()) &&
+    const bool timing_ok = (n_valid == n_in) && (n_last == n_coils) && (first_valid == t0 + p.latency()) &&
                            (n_err == 0);
     if (!timing_ok) {
         const std::string msg = "salida incompleta o fuera de tiempo: " + std::to_string(n_valid) + " de " +
                                 std::to_string(n_in) + " muestras, " + std::to_string(n_last) +
                                 " o_last, primer o_valid en " + std::to_string(first_valid) +
-                                " (formula " + std::to_string(p.latency()) + "), " +
+                                " (formula " + std::to_string(t0 + p.latency()) + "), " +
                                 std::to_string(n_err) + " ciclos con o_err";
         if (args.n_cycles == 0) {
             throw std::runtime_error(msg);
@@ -186,6 +213,7 @@ void run_tb(const tb_args& args)
     report_file << "NB_IN/NBF_IN: " << fft1d_r22sdf::NB_IN << " / " << fft1d_r22sdf::NBF_IN << "\n";
     report_file << "NB_OUT/NBF_OUT: " << fft1d_r22sdf::NB_OUT << " / " << fft1d_r22sdf::NBF_OUT << "\n";
     report_file << "N_COILS     : " << n_coils << "\n";
+    report_file << "RST_CYCLE   : " << rst_at << (rst_at > 0 ? " (la corrida chequeada arranca en el ciclo siguiente)" : " (sin reset)") << "\n";
     report_file << "T = N1*N2   : " << t << "\n";
     report_file << "CT RD_LAT/K0: " << corner_turn::RD_LAT << " / " << corner_turn::K0
                 << "  (periodo del generador " << corner_turn::PERIOD << " bobinas)\n";
@@ -197,7 +225,8 @@ void run_tb(const tb_args& args)
 
     report_file << "results\n";
     report_file << "-------\n";
-    report_file << "first_valid : " << first_valid << "\n";
+    report_file << "first_valid : " << first_valid << " (esperado " << t0 + p.latency() << ")\n";
+    report_file << "valid antes del reset: " << n_valid_pre << "\n";
     report_file << "last_valid  : " << last_valid << "\n";
     report_file << "n_valid     : " << n_valid << " (esperadas " << n_in << ")\n";
     report_file << "o_last      : " << n_last << " (esperados " << n_coils << ")\n";

@@ -386,4 +386,74 @@ TEST(Fft1dR22Sdf, TwoConsecutiveFrames)
     }
 }
 
+/*
+ * Reset sincronico a mitad de camino. Referencia: tres frames seguidos desde el
+ * arranque. Con reset: los mismos tres frames arrancan, en el ciclo rst_at va
+ * i_rst = 1 CON i_valid = 1 y una muestra cualquiera (el reset manda y la
+ * descarta), y desde el ciclo siguiente los tres frames otra vez, sin hueco.
+ * Lo que sale despues del reset (valores, ciclo de cada o_valid y de cada
+ * o_last, contados desde el ciclo siguiente al reset) tiene que ser identico a
+ * la referencia. Sin hueco despues del reset, los contadores de entrada no se
+ * limpian solos (r_di_count vuelve a 0 con cualquier ciclo sin valid): el test
+ * ve si el reset los borra. o_last ve el contador de salida.
+ */
+struct ResetRun {
+    std::vector<std::complex<double>> out;
+    std::vector<int> valid_cycle;
+    std::vector<int> last_cycle;
+};
+
+ResetRun run_frames_with_reset(const std::vector<std::complex<double>>& seq, int rst_at)
+{
+    rtl::ClockDomain clk;
+    fft1d_r22sdf_model dut;
+    rtl::Simulator sim(clk);
+    sim.add(dut);
+    sim.init();
+
+    const int n  = static_cast<int>(seq.size());
+    const int t0 = rst_at >= 0 ? rst_at + 1 : 0;      // arranque de la corrida que se mira
+    ResetRun r;
+    for (int c = 0; c < t0 + n + LATENCY + 16; ++c) {
+        const bool rst = (c == rst_at);
+        const int  k   = c < t0 ? c : c - t0;
+        const bool v   = rst || k < n;
+        const auto x   = rst ? std::complex<double>(0.4, -0.3) : (k < n ? seq[k] : std::complex<double>(0, 0));
+        dut.i_rst   = fft1d_r22sdf::bit_t(rst);
+        dut.i_valid = fft1d_r22sdf::bit_t(v);
+        dut.i_re    = in_t(v ? x.real() : 0.0);
+        dut.i_im    = in_t(v ? x.imag() : 0.0);
+        sim.cycle();
+        if (c < t0) continue;
+        if (dut.o_valid.value().to_bool()) {
+            r.out.emplace_back(static_cast<double>(dut.o_re.value()), static_cast<double>(dut.o_im.value()));
+            r.valid_cycle.push_back(c - t0);
+        }
+        if (dut.o_last.value().to_bool()) r.last_cycle.push_back(c - t0);
+    }
+    return r;
+}
+
+TEST(Fft1dR22Sdf, ResetMidFrame)
+{
+    std::vector<std::complex<double>> seq;
+    for (int f = 0; f < 3; ++f) {
+        const auto x = apply_headroom(gen_complex_sine(0.3 + 0.1 * f, 3 + 5 * f));
+        seq.insert(seq.end(), x.begin(), x.end());
+    }
+    const ResetRun ref = run_frames_with_reset(seq, -1);
+    ASSERT_EQ(static_cast<int>(ref.out.size()), 3 * N);
+    ASSERT_EQ(static_cast<int>(ref.last_cycle.size()), 3);
+
+    // a mitad de la entrada del frame 1; a mitad de la salida del frame 0
+    // (la entrada del 1 o del 2 en curso); en la ultima salida del frame 0
+    for (const int rst_at : {N + N / 2, static_cast<int>(LATENCY) + N / 2, static_cast<int>(LATENCY) + N - 1}) {
+        const ResetRun r = run_frames_with_reset(seq, rst_at);
+        ASSERT_EQ(r.out.size(), ref.out.size()) << "reset en el ciclo " << rst_at;
+        EXPECT_TRUE(r.out == ref.out) << "valores distintos despues del reset en " << rst_at;
+        EXPECT_TRUE(r.valid_cycle == ref.valid_cycle) << "o_valid en otros ciclos despues del reset en " << rst_at;
+        EXPECT_TRUE(r.last_cycle == ref.last_cycle) << "o_last en otros ciclos despues del reset en " << rst_at;
+    }
+}
+
 } // namespace

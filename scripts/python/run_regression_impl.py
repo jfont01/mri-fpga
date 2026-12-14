@@ -74,6 +74,7 @@ LIMIT_KEYS = {
     "MAX_LUT",
     "MAX_FF",
     "MAX_DSP",
+    "MIN_DSP",
     "MAX_BRAM",
     "MIN_URAM",
     "MAX_URAM",
@@ -357,6 +358,14 @@ def evaluate_impl_result(metrics: dict[str, Any], limits: dict[str, Any]) -> tup
 
     if max_dsp is not None and dsp is not None and dsp > max_dsp:
         messages.append(f"DSP {dsp} > MAX_DSP {max_dsp}")
+
+    # MIN_DSP: menos DSP de los esperados suele ser una ROM de twiddles que no cargo
+    # (Vivado la propaga como constante y se lleva el multiplicador).
+    min_dsp = as_int(limits.get("MIN_DSP"))
+    if min_dsp is not None and dsp is None:
+        messages.append("missing DSP")
+    if min_dsp is not None and dsp is not None and dsp < min_dsp:
+        messages.append(f"DSP {dsp} < MIN_DSP {min_dsp}")
 
     if max_bram is not None and bram is not None and bram > max_bram:
         messages.append(f"BRAM {bram} > MAX_BRAM {max_bram}")

@@ -254,6 +254,34 @@
       "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n16_tw18",
       "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n64_tw18",
       "CT_RD_LAT": 16, "CT_K0": 5, "N_COILS": 7
+    },
+    {
+      "name": "n64x32_rst_out",
+      "N1": 64, "N2": 32, "SCALE_MASK1": 63, "SCALE_MASK2": 31,
+      "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n64_tw18",
+      "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n32_tw18",
+      "RST_CYCLE": 5157
+    },
+    {
+      "name": "n64x32_rst_trig",
+      "N1": 64, "N2": 32, "SCALE_MASK1": 63, "SCALE_MASK2": 31,
+      "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n64_tw18",
+      "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n32_tw18",
+      "RST_CYCLE": 2059
+    },
+    {
+      "name": "n32x8_ct_wrap_rst",
+      "N1": 32, "N2": 8, "SCALE_MASK1": 31, "SCALE_MASK2": 7,
+      "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n32_tw18",
+      "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n8_tw18",
+      "N_COILS": 10, "RST_CYCLE": 1700
+    },
+    {
+      "name": "n1024x512_noise",
+      "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n1024_tw18",
+      "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n512_tw18",
+      "N_COILS": 2,
+      "gtest": {"modes": []}
     }
   ]
 }

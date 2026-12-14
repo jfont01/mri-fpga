@@ -14,6 +14,10 @@
 //      bobina, y lo mismo con huecos entre filas a la entrada. En las dos
 //      corridas, o_err (lectura vieja o disparo con el lector ocupado en el
 //      corner_turn) nunca se prende.
+//   4. Reset: una corrida abortada con i_rst a mitad de camino (en dos puntos:
+//      con la primera bobina saliendo y justo despues del disparo del lector)
+//      y despues la entrada entera de nuevo tiene que dar, desde el reset,
+//      exactamente la corrida limpia (valores y ciclos).
 //
 // El estimulo es el mismo que usa el testbench de sim para el caso
 // (fft2d_stimulus.hpp: ruido, impulso, tono o archivo). Parametros propios:
@@ -137,6 +141,59 @@ SimRun run_2d(const fft2d::Params& p, const std::vector<std::vector<in_t>>& ks, 
         if (dut.o_err.value().to_bool()) {
             ++run.n_err;
         }
+    }
+    return run;
+}
+
+/*
+ * Corrida con reset: la entrada continua (todas las bobinas) hasta el ciclo
+ * rst_at, i_rst = 1 en rst_at y despues la entrada continua entera otra vez,
+ * sin hueco. En el ciclo del reset la entrada va sin valid o, con
+ * valid_in_rst, con valid y la muestra que tocaba (el reset manda y la
+ * descarta; sin hueco, el contador de entrada del nucleo 1 no se limpia solo).
+ * Devuelve solo lo que sale despues del reset, con los ciclos contados desde
+ * el ciclo siguiente al reset (asi se compara directo con la corrida limpia).
+ */
+SimRun run_2d_reset(const fft2d::Params& p, const std::vector<std::vector<in_t>>& ks, long rst_at,
+                    bool valid_in_rst)
+{
+    rtl::ClockDomain   clk;
+    fft2d::fft2d_model dut(p);
+    rtl::Simulator     sim(clk);
+    sim.add(dut);
+    sim.init();
+
+    std::vector<std::pair<in_t, in_t>> seq;
+    for (const auto& coil : ks) {
+        for (long i = 0; i < p.frame(); ++i) seq.emplace_back(coil[2 * i], coil[2 * i + 1]);
+    }
+    const long n = static_cast<long>(seq.size());
+
+    SimRun     run;
+    const long total  = static_cast<long>(N_COILS) * p.frame();
+    const long budget = rst_at + 1 + n + p.latency() + 2 * p.frame() + 16;
+
+    for (long c = 0; c < budget && static_cast<long>(run.out.size()) < total; ++c) {
+        const long k = c < rst_at ? c : c - rst_at - 1;        // muestra de la entrada
+        const bool rst = (c == rst_at);
+        const long kk  = rst ? rst_at % n : k;
+        const bool v   = rst ? valid_in_rst : k < n;
+        dut.i_rst   = fft2d::bit_t(rst);
+        dut.i_valid = fft2d::bit_t(v);
+        dut.i_re    = v ? seq[kk].first  : in_t(0);
+        dut.i_im    = v ? seq[kk].second : in_t(0);
+
+        sim.cycle();
+
+        if (c <= rst_at) continue;                              // antes del reset, o el ciclo del reset
+        const long cc = c - rst_at - 1;
+        if (dut.o_valid.value().to_bool()) {
+            run.out.emplace_back(static_cast<double>(dut.o_re.value()),
+                                 static_cast<double>(dut.o_im.value()));
+            run.valid_cycle.push_back(cc);
+        }
+        if (dut.o_last.value().to_bool()) run.last_cycle.push_back(cc);
+        if (dut.o_err.value().to_bool()) ++run.n_err;
     }
     return run;
 }
@@ -366,6 +423,28 @@ TEST(Fft2d, GapsBetweenRows)
         EXPECT_EQ(g.last_cycle[l], g.valid_cycle[(l + 1) * t - 1]) << "o_last de la bobina " << l;
     }
     EXPECT_EQ(g.n_err, 0) << "o_err del corner_turn con huecos entre filas";
+}
+
+TEST(Fft2d, ResetMidRun)
+{
+    const Data& D = data();
+    const long  L1 = D.p.pass1.latency();
+    const long  trig = static_cast<long>(D.p.n2() - 1) * D.p.n1() + corner_turn::K0;
+
+    // con la primera bobina saliendo (el nucleo 1 ya escribe la segunda, si hay)
+    // y justo despues del disparo del lector de la primera; sin y con valid en
+    // el ciclo del reset
+    for (const bool vr : {false, true}) {
+        for (const long rst_at : {D.p.latency() + D.p.frame() / 2, L1 + trig + 3}) {
+            const SimRun r = run_2d_reset(D.p, D.ks, rst_at, vr);
+            const std::string at = "reset en el ciclo " + std::to_string(rst_at) + (vr ? " con valid" : " sin valid");
+            ASSERT_EQ(r.out.size(), D.cont.out.size()) << at;
+            EXPECT_TRUE(r.out == D.cont.out) << "valores distintos, " << at;
+            EXPECT_TRUE(r.valid_cycle == D.cont.valid_cycle) << "ciclos distintos, " << at;
+            EXPECT_TRUE(r.last_cycle == D.cont.last_cycle) << "o_last distintos, " << at;
+            EXPECT_EQ(r.n_err, 0) << "o_err, " << at;
+        }
+    }
 }
 
 TEST(Fft2dElaboration, Guards)
