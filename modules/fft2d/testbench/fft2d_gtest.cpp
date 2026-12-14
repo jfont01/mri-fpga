@@ -11,7 +11,9 @@
 //      (o = t1 * N2 + t2 -> x = br(t1), p = br(t2)) y por 2^-(S1+S2). En modo
 //      double el error tiene que ser de redondeo; en fixed, SQNR minima.
 //   3. Tiempos: primer o_valid en latency(), salida continua, un o_last por
-//      bobina, y lo mismo con huecos entre filas a la entrada.
+//      bobina, y lo mismo con huecos entre filas a la entrada. En las dos
+//      corridas, o_err (lectura vieja o disparo con el lector ocupado en el
+//      corner_turn) nunca se prende.
 //
 // El estimulo es el mismo que usa el testbench de sim para el caso
 // (fft2d_stimulus.hpp: ruido, impulso, tono o archivo). Parametros propios:
@@ -74,6 +76,7 @@ struct SimRun {
     std::vector<cd>   out;          // muestras validas, en orden
     std::vector<long> valid_cycle;  // ciclo de cada muestra valida
     std::vector<long> last_cycle;   // ciclos con o_last
+    long              n_err = 0;    // ciclos con o_err
 };
 
 /*
@@ -130,6 +133,9 @@ SimRun run_2d(const fft2d::Params& p, const std::vector<std::vector<in_t>>& ks, 
         }
         if (dut.o_last.value().to_bool()) {
             run.last_cycle.push_back(c);
+        }
+        if (dut.o_err.value().to_bool()) {
+            ++run.n_err;
         }
     }
     return run;
@@ -338,6 +344,7 @@ TEST(Fft2d, LatencyAndFraming)
     for (int l = 0; l < N_COILS; ++l) {
         EXPECT_EQ(r.last_cycle[l], r.valid_cycle[(l + 1) * t - 1]) << "o_last de la bobina " << l;
     }
+    EXPECT_EQ(r.n_err, 0) << "o_err del corner_turn con entrada continua";
 }
 
 TEST(Fft2d, GapsBetweenRows)
@@ -358,6 +365,7 @@ TEST(Fft2d, GapsBetweenRows)
     for (int l = 0; l < N_COILS; ++l) {
         EXPECT_EQ(g.last_cycle[l], g.valid_cycle[(l + 1) * t - 1]) << "o_last de la bobina " << l;
     }
+    EXPECT_EQ(g.n_err, 0) << "o_err del corner_turn con huecos entre filas";
 }
 
 TEST(Fft2dElaboration, Guards)
@@ -369,6 +377,15 @@ TEST(Fft2dElaboration, Guards)
     fft2d::Params q;
     q.pass2.n = 2;
     EXPECT_THROW(fft2d::fft2d_model m(q), std::invalid_argument);
+
+    // N1 x N2 validos para los nucleos pero distintos del corner_turn compilado
+    fft2d::Params r;
+    r.pass1.n = 2 * FFT2D_N1;
+    EXPECT_THROW(fft2d::fft2d_model m(r), std::invalid_argument);
+
+    fft2d::Params s;
+    s.pass2.n = 2 * FFT2D_N2;
+    EXPECT_THROW(fft2d::fft2d_model m(s), std::invalid_argument);
 }
 
 } // namespace

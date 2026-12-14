@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // -----------------------------------------------------------------------------
@@ -76,6 +77,12 @@
 // (2*NB bits), como en la FFT. La palabra de memoria (4*NB bits, hasta 72) se
 // guarda como dos mitades de 64 bits (pair_t). El modelo no mira los valores,
 // solo los mueve.
+//
+// Carga generica (corner_turn_model_t<D>): el tipo de la muestra es un
+// parametro de plantilla. corner_turn_model = corner_turn_model_t<word_t> es el
+// del RTL (y el de este modulo: gtest, sim y vm); la fft2d lo instancia con una
+// muestra {re, im} de la FFT para poder correr tambien en modo double. Con
+// D != word_t no hay chequeo de rango (el ancho lo fija el tipo de la FFT).
 //
 // El registro de salida carga con el valid de la ultima etapa Y sin reset
 // (CE = v && !i_rst): asi o_data no se mueve en ningun ciclo sin o_valid, ni
@@ -236,24 +243,29 @@ static_assert(raw_margin_min() >= 1,
               "subir K0 (la opcion B necesita K0 > 0 si N1 >= 4 N2)");
 
 // ------------------------------------------------------------------- modelo
-class corner_turn_model final : public rtl::Module {
+template <class D = word_t>
+class corner_turn_model_t final : public rtl::Module {
 public:
-    corner_turn_model() : mem_(static_cast<std::size_t>(DEPTH), pair_t{0, 0}) {}
+    using data_t = D;
+    using word2_t = std::array<D, 2>;     // palabra de memoria: {mitad 0, mitad 1}
+
+    corner_turn_model_t() : mem_(static_cast<std::size_t>(DEPTH), word2_t{}) {}
 
     // --------------------------------------------------------------- puertos
     rtl::InPort<bit_t>   i_rst;           // sincronico, activo alto
     rtl::InPort<bit_t>   i_valid;
-    rtl::InPort<word_t>  i_data;          // 2*NB bits, {im, re}
+    rtl::InPort<D>       i_data;          // 2*NB bits, {im, re}
 
     rtl::OutPort<bit_t>  o_valid;
     rtl::OutPort<bit_t>  o_last;          // ultima muestra de la bobina
     rtl::OutPort<bit_t>  o_err;
-    rtl::OutPort<word_t> o_data;          // 2*NB bits
+    rtl::OutPort<D>      o_data;          // 2*NB bits
 
     // Depuracion (no son puertos del RTL).
     int    dbg_w_phase()  const { return w_ph.o; }
     int    dbg_r_phase()  const { return r_ph.o; }
     word_t dbg_w_cnt()    const { return w_cnt.o; }
+    word_t dbg_r_cnt()    const { return r_cnt.o; }
     bool   dbg_r_active() const { return r_act.o; }
 
     void connect_clocks(rtl::ClockDomain& clk) override
@@ -274,27 +286,27 @@ public:
     {
         i_rst   = bit_t(false);
         i_valid = bit_t(false);
-        i_data  = word_t(0);
+        i_data  = D{};
         o_valid = bit_t(false);
         o_last  = bit_t(false);
         o_err   = bit_t(false);
-        o_data  = word_t(0);
+        o_data  = D{};
 
         w_cnt.set_initial_value(0);  w_ph.set_initial_value(0);   same.set_initial_value(false);
         r_act.set_initial_value(false);  r_cnt.set_initial_value(0);  r_ph.set_initial_value(0);
-        wa.set_initial_value(0);  wh.set_initial_value(false);  wd.set_initial_value(0);  we.set_initial_value(false);
+        wa.set_initial_value(0);  wh.set_initial_value(false);  wd.set_initial_value(D{});  we.set_initial_value(false);
         ra.set_initial_value(0);  rh.set_initial_value(false);  rlast.set_initial_value(false);
         rv.set_initial_value(false);
         for (auto& r : v)   r.set_initial_value(false);
         for (auto& r : en)  r.set_initial_value(false);
-        for (auto& r : d)   r.set_initial_value(pair_t{0, 0});
+        for (auto& r : d)   r.set_initial_value(word2_t{});
         for (auto& r : h)   r.set_initial_value(false);
         for (auto& r : lst) r.set_initial_value(false);
         ov.set_initial_value(false);  olast.set_initial_value(false);  oerr.set_initial_value(false);
-        odata.set_initial_value(0);
+        odata.set_initial_value(D{});
         // La URAM arranca en 0 (UG573 v1.14 cap. 2); el RTL simulado, en X. No se ve
         // en ningun caso: nunca se lee algo que la bobina actual no escribio.
-        std::fill(mem_.begin(), mem_.end(), pair_t{0, 0});
+        std::fill(mem_.begin(), mem_.end(), word2_t{});
         cycle_ = 0;
     }
 
@@ -312,10 +324,12 @@ public:
         // llamar aca): eso es el clock enable.
         const bool   rst = i_rst.value().to_bool();
         const bool   iv  = i_valid.value().to_bool();
-        const word_t din = i_data.value();
-        if (iv && (din >> NB_SAMPLE) != 0) {
-            throw std::range_error("corner_turn: i_data = " + std::to_string(din) +
-                                   " no entra en 2*NB bits (ciclo " + std::to_string(cycle_) + ")");
+        const D      din = i_data.value();
+        if constexpr (std::is_same_v<D, word_t>) {
+            if (iv && (din >> NB_SAMPLE) != 0) {
+                throw std::range_error("corner_turn: i_data = " + std::to_string(din) +
+                                       " no entra en 2*NB bits (ciclo " + std::to_string(cycle_) + ")");
+            }
         }
 
         // ---------------------------------- memoria: primero la lectura (read-first)
@@ -400,7 +414,7 @@ public:
     }
 
 private:
-    std::vector<pair_t> mem_;
+    std::vector<word2_t> mem_;
     std::uint64_t       cycle_ {0};
 
     // escritor
@@ -414,7 +428,7 @@ private:
     // registros de direccion (puerto de escritura y de lectura)
     rtl::Reg<word_t> wa {};
     rtl::Reg<bool>   wh {};
-    rtl::Reg<word_t> wd {};
+    rtl::Reg<D>      wd {};
     rtl::Reg<bool>   we {};
     rtl::Reg<word_t> ra {};
     rtl::Reg<bool>   rh {};
@@ -423,14 +437,16 @@ private:
     // etapas de lectura: [0] es la lectura de la memoria, [RD_LAT - 1] la ultima
     std::array<rtl::Reg<bool>,   RD_LAT> v {};     // valid (con reset)
     std::array<rtl::Reg<bool>,   RD_LAT> en {};    // enable de los datos (sin reset)
-    std::array<rtl::Reg<pair_t>, RD_LAT> d {};
+    std::array<rtl::Reg<word2_t>, RD_LAT> d {};
     std::array<rtl::Reg<bool>,   RD_LAT> h {};
     std::array<rtl::Reg<bool>,   RD_LAT> lst {};
     // salida
     rtl::Reg<bool>   ov {};
     rtl::Reg<bool>   olast {};
     rtl::Reg<bool>   oerr {};
-    rtl::Reg<word_t> odata {};
+    rtl::Reg<D>      odata {};
 };
+
+using corner_turn_model = corner_turn_model_t<word_t>;      // el del RTL
 
 } // namespace corner_turn

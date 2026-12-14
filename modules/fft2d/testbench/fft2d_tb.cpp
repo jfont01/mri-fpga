@@ -8,12 +8,12 @@
 // Vuelca con VectorTraceFiles:
 //
 //   simulation/vectors/stimuli/in_ports/{i_valid,i_re,i_im}.dat
-//   simulation/vectors/expected/out_ports/{o_valid,o_last,o_re,o_im}.dat
-//   simulation/vectors/expected/out_ports/{wr_count,rd_count,out_count}.o.dat
+//   simulation/vectors/expected/out_ports/{o_valid,o_last,o_re,o_im,o_err}.dat
+//   simulation/vectors/expected/out_ports/{ct_w_cnt,ct_r_cnt,out_count}.o.dat
 //
-// Los tres contadores son la plomeria (posicion de escritura de la pasada 1,
-// de lectura de la pasada 2 y de salida): si algun dia hay RTL de la fft2d,
-// son los que primero divergen si el corner-turn esta mal.
+// Los tres contadores son la plomeria (muestra que escribe el corner_turn,
+// posicion que lee y muestra de salida): cuando haya RTL de la fft2d, son los
+// que primero divergen si el corner-turn esta mal.
 //
 // N_CYCLES = 0 (default del JSON): automatico, latencia + N_COILS * T + 8, que
 // alcanza justo para la ultima muestra de la ultima bobina.
@@ -105,16 +105,17 @@ void run_tb(const tb_args& args)
     vectors.add_out_port("o_last",  dut.o_last);
     vectors.add_out_port("o_re",    dut.o_re);
     vectors.add_out_port("o_im",    dut.o_im);
+    vectors.add_out_port("o_err",   dut.o_err);
 
-    vectors.add_reg_o("wr_count",  dut.wr_count);
-    vectors.add_reg_o("rd_count",  dut.rd_count);
+    vectors.out_ports.add_signal("ct_w_cnt.o", [&dut]() { return dut.ct_.dbg_w_cnt(); });
+    vectors.out_ports.add_signal("ct_r_cnt.o", [&dut]() { return dut.ct_.dbg_r_cnt(); });
     vectors.add_reg_o("out_count", dut.out_count);
 
     std::cout << "[fft2d_tb] stimulus: " << fft2d_stimulus::type_name()
               << "  N1=" << p.n1() << " N2=" << p.n2() << " coils=" << n_coils
               << " n_cycles=" << n_cycles << "\n";
 
-    long first_valid = -1, last_valid = -1, n_valid = 0, n_last = 0;
+    long first_valid = -1, last_valid = -1, n_valid = 0, n_last = 0, n_err = 0;
 
     for (long c = 0; c < n_cycles; ++c) {
         if (c < n_in) {
@@ -139,6 +140,7 @@ void run_tb(const tb_args& args)
             ++n_valid;
         }
         if (dut.o_last.value().to_bool()) ++n_last;
+        if (dut.o_err.value().to_bool()) ++n_err;
     }
 
     /*
@@ -146,12 +148,14 @@ void run_tb(const tb_args& args)
      * las muestras, la primera en la latencia de la formula y un o_last por
      * bobina. Con N_CYCLES fijo puede ser a proposito mas corto: solo avisa.
      */
-    const bool timing_ok = (n_valid == n_in) && (n_last == n_coils) && (first_valid == p.latency());
+    const bool timing_ok = (n_valid == n_in) && (n_last == n_coils) && (first_valid == p.latency()) &&
+                           (n_err == 0);
     if (!timing_ok) {
         const std::string msg = "salida incompleta o fuera de tiempo: " + std::to_string(n_valid) + " de " +
                                 std::to_string(n_in) + " muestras, " + std::to_string(n_last) +
                                 " o_last, primer o_valid en " + std::to_string(first_valid) +
-                                " (formula " + std::to_string(p.latency()) + ")";
+                                " (formula " + std::to_string(p.latency()) + "), " +
+                                std::to_string(n_err) + " ciclos con o_err";
         if (args.n_cycles == 0) {
             throw std::runtime_error(msg);
         }
@@ -183,7 +187,9 @@ void run_tb(const tb_args& args)
     report_file << "NB_OUT/NBF_OUT: " << fft1d_r22sdf::NB_OUT << " / " << fft1d_r22sdf::NBF_OUT << "\n";
     report_file << "N_COILS     : " << n_coils << "\n";
     report_file << "T = N1*N2   : " << t << "\n";
-    report_file << "LATENCY     : " << p.latency() << " (L1 + T + 2 + L2)\n";
+    report_file << "CT RD_LAT/K0: " << corner_turn::RD_LAT << " / " << corner_turn::K0
+                << "  (periodo del generador " << corner_turn::PERIOD << " bobinas)\n";
+    report_file << "LATENCY     : " << p.latency() << " (L1 + (N2 - 1) * N1 + K0 + RD_LAT + 6 + L2)\n";
     report_file << "\n";
     report_file << "stimulus    : " << fft2d_stimulus::type_name();
     if (FFT2D_STIM_TYPE == 3) report_file << " (" << fft2d_stimulus::file_path() << ")";
@@ -195,6 +201,7 @@ void run_tb(const tb_args& args)
     report_file << "last_valid  : " << last_valid << "\n";
     report_file << "n_valid     : " << n_valid << " (esperadas " << n_in << ")\n";
     report_file << "o_last      : " << n_last << " (esperados " << n_coils << ")\n";
+    report_file << "o_err       : " << n_err << " ciclos (esperados 0)\n";
     report_file << "\n";
 
     report_file << "input_csv   : " << vectors.in_ports_csv()  << "\n";
