@@ -128,7 +128,9 @@ Los vectores se regeneran con `python3 model/gen_ps_sense_vectors.py --from-json
 - Los `STIM_*` llegan como `FFT1D_R22SDF_STIM_*`, y `_tb.cpp` los traduce a `FFT1D_STIM_*` para `fft1d_stimulus.hpp`. Amplitudes ×1000 en enteros, fases en grados.
 - `fft1d_stimulus.hpp` normaliza el pico a ≤ 0,9375, pero solo **hacia abajo**.
 - Un solo JSON para gtest, sim y vm: cada runner ignora las claves del otro.
-- Límites de síntesis e implementación (`limits` en `synthesis/*_synth_regression.json` e `implementation/*_impl_regression.json`): `MIN_WNS_NS`, `MAX_LUT`, `MAX_FF`, `MAX_DSP`, `MAX_BRAM` y, desde el 2026-12-05, `MIN_URAM` / `MAX_URAM` (los usa `corner_turn`, que tiene que ocupar exactamente las 64 URAM). Una clave que no esté en `LIMIT_KEYS` de los runners se ignora sin aviso: al agregar un recurso nuevo, sumarlo ahí.
+- Límites de síntesis e implementación (`limits` en `synthesis/*_synth_regression.json` e `implementation/*_impl_regression.json`): `MIN_WNS_NS`, `MAX_LUT`, `MAX_FF`, `MAX_DSP`, `MAX_BRAM` y, desde el 2026-12-05, `MIN_URAM` / `MAX_URAM` (los usa `corner_turn`, que tiene que ocupar exactamente las 64 URAM) y, desde el 2026-12-06, `MIN_DSP` (la `fft2d` pide exactamente 32: con menos, alguna ROM de twiddles no cargó; parche `fft2d_rtl_reset.patch`). Una clave que no esté en `LIMIT_KEYS` de los runners se ignora sin aviso: al agregar un recurso nuevo, sumarlo ahí.
+- `run_xsim.tcl` pasa a absolutas (relativas a la carpeta del módulo) las claves que terminan en `_TW_DIR` seguido de dígitos opcionales: `<MOD>_TW_DIR` y, en la `fft2d`, `FFT2D_TW_DIR1` / `_TW_DIR2` (desde el 2026-12-06; antes solo `*_TW_DIR`, y las de la `fft2d` llegaban relativas a XSim, que corre en `build/<caso>/simulation/xsim`). En síntesis e implementación las rutas van relativas a `fft1d_r22sdf/rtl` (`twiddles/n1024_tw18`): Vivado busca el `.mem` junto al fuente que hace el `$readmemh`.
+- `RST_CYCLE` (solo la `fft2d`): `i_rst` en ese ciclo y la entrada entera otra vez desde el siguiente. `run_plot_fft2d` toma solo lo que entra y sale después del reset.
 
 ### 6.6 Vectores
 
@@ -153,6 +155,7 @@ build/<CASE>/simulation/vectors/
   - `$(TARGET).d` guarda las dependencias de headers (`g++ -MM -MP`).
   - Necesita GNU make ≥ 4.2.
   - Verificado en 7 escenarios con el Makefile solo, y de punta a punta con `run_gtest.py` y `run_regression_sim.py` reales: al cambiar NB de 20 a 24 en el JSON se recompila solo el caso afectado, y el reporte muestra NB = 24.
+- **Segundo bug (2026-12-06):** el `-include $(TARGET).d` está antes de `all:`, así que la regla del `.d` era la primera del Makefile y la meta por defecto (y no se corrían `check-env` ni `check-src`). Con una carpeta `build/` copiada o movida, el `.d` nombra la ruta vieja: *Nothing to be done* y se usaba el binario viejo sin aviso. Arreglo: `.DEFAULT_GOAL := all` (parche `makefile_default_goal.patch`); verificado con el caso que lo mostró (recompila) y con gtest de `fft1d_r22sdf`, `fft2d` y `unfold` (sin cambios). Trampa en [08](08_trampas.md).
 
 ### 6.8 Bring-up (Vivado/Vitis)
 

@@ -1,0 +1,1714 @@
+diff --git a/modules/fft1d_r22sdf/cpp/fft1d_r22sdf.hpp b/modules/fft1d_r22sdf/cpp/fft1d_r22sdf.hpp
+index 142e1c2..8e35d36 100644
+--- a/modules/fft1d_r22sdf/cpp/fft1d_r22sdf.hpp
++++ b/modules/fft1d_r22sdf/cpp/fft1d_r22sdf.hpp
+@@ -330,7 +330,16 @@ public:
+ 
+     /*
+      * Ports
++     *
++     * i_rst: sincronico, activo alto, como en el RTL (fft1d_r22sdf.v y sus
++     * submodulos). Lleva a 0 los contadores, las direcciones de las lineas de
++     * retardo, los valid, los registros de control y los registros de datos que
++     * el RTL resetea (bf1_do, bf2_do, twiddles, suma del cmul, bypass, mu_do y la
++     * salida de la etapa final). NO toca las lineas de retardo (delay_line no
++     * tiene reset; en el ciclo del reset se escriben igual) ni el registro de la
++     * linea de 1 de la etapa final. Con i_rst = 0 el modelo es el de siempre.
+      */
++    rtl::InPort<bit_t> i_rst;
+     rtl::InPort<bit_t> i_valid;
+     rtl::InPort<in_t>    i_re;
+     rtl::InPort<in_t>    i_im;
+@@ -446,6 +455,7 @@ public:
+ 
+         r_out_count.set_initial_value(0);
+ 
++        i_rst   = bit_t(false);
+         o_valid = bit_t(false);
+         o_last  = bit_t(false);
+         o_re    = out_t(0);
+@@ -576,6 +586,11 @@ public:
+         // --- contador de salida (para o_last) ---
+         const bool v = fin_valid();
+         r_out_count.i = v ? ((r_out_count.o + 1) % n_) : r_out_count.o;
++
++        // --- reset sincronico: pisa lo calculado arriba (las lineas ya se escribieron) ---
++        if (i_rst.value().to_bool()) {
++            apply_reset();
++        }
+     }
+ 
+     // --- estado expuesto para trazado del vm ---
+@@ -648,6 +663,54 @@ public:
+     };
+ 
+ private:
++    // Lo que el RTL resetea (if (i_rst) ... en fft1d_r22sdf.v, fft1d_r22sdf_unit.v,
++    // fft1d_r22sdf_tail.v, btfly_bf2i(i).v y cmul.v con PIPE = 1).
++    void apply_reset()
++    {
++        for (int u = 0; u < n_units_; ++u) {
++            Unit& q = unit_[u];
++            q.di_count.i  = 0;
++            q.addr1.i     = 0;
++            q.addr2.i     = 0;
++            q.bf1_sp_en.i = false;
++            q.bf1_count.i = 0;
++            q.bf1_do_re.i = data_t(0);
++            q.bf1_do_im.i = data_t(0);
++            q.bf2_bf.i    = false;
++            q.bf2_start.i = false;
++            q.bf2_sp_en.i = false;
++            q.bf2_count.i = 0;
++            q.bf2_do_re.i = data_t(0);
++            q.bf2_do_im.i = data_t(0);
++            q.bf2_do_en.i = false;
++            if (q.has_mult) {
++                q.tw_re.i = tw_t(0);
++                q.tw_im.i = tw_t(0);
++                q.mu_en.i = false;
++                if (cmul_pipe_) {
++                    q.mp_re.i       = 0.0;
++                    q.mp_im.i       = 0.0;
++                    q.bf2_do_d_re.i = data_t(0);
++                    q.bf2_do_d_im.i = data_t(0);
++                    q.mu_en_d.i     = false;
++                    q.bf2_do_en_d.i = false;
++                }
++                q.mu_do_re.i = data_t(0);
++                q.mu_do_im.i = data_t(0);
++                q.mu_do_en.i = false;
++            }
++        }
++        if (has_tail_) {
++            tail_.di_count.i = 0;
++            tail_.sp_en.i    = false;
++            tail_.count.i    = 0;
++            tail_.do_re.i    = data_t(0);   // dl_re / dl_im: delay_line de 1, sin reset
++            tail_.do_im.i    = data_t(0);
++            tail_.do_en.i    = false;
++        }
++        r_out_count.i = 0;
++    }
++
+     // Salida de la cadena: la etapa final si existe, si no la ultima unidad.
+     bool fin_valid() const
+     {
+diff --git a/modules/fft1d_r22sdf/testbench/fft1d_r22sdf_gtest.cpp b/modules/fft1d_r22sdf/testbench/fft1d_r22sdf_gtest.cpp
+index f84978a..7893417 100644
+--- a/modules/fft1d_r22sdf/testbench/fft1d_r22sdf_gtest.cpp
++++ b/modules/fft1d_r22sdf/testbench/fft1d_r22sdf_gtest.cpp
+@@ -386,4 +386,74 @@ TEST(Fft1dR22Sdf, TwoConsecutiveFrames)
+     }
+ }
+ 
++/*
++ * Reset sincronico a mitad de camino. Referencia: tres frames seguidos desde el
++ * arranque. Con reset: los mismos tres frames arrancan, en el ciclo rst_at va
++ * i_rst = 1 CON i_valid = 1 y una muestra cualquiera (el reset manda y la
++ * descarta), y desde el ciclo siguiente los tres frames otra vez, sin hueco.
++ * Lo que sale despues del reset (valores, ciclo de cada o_valid y de cada
++ * o_last, contados desde el ciclo siguiente al reset) tiene que ser identico a
++ * la referencia. Sin hueco despues del reset, los contadores de entrada no se
++ * limpian solos (r_di_count vuelve a 0 con cualquier ciclo sin valid): el test
++ * ve si el reset los borra. o_last ve el contador de salida.
++ */
++struct ResetRun {
++    std::vector<std::complex<double>> out;
++    std::vector<int> valid_cycle;
++    std::vector<int> last_cycle;
++};
++
++ResetRun run_frames_with_reset(const std::vector<std::complex<double>>& seq, int rst_at)
++{
++    rtl::ClockDomain clk;
++    fft1d_r22sdf_model dut;
++    rtl::Simulator sim(clk);
++    sim.add(dut);
++    sim.init();
++
++    const int n  = static_cast<int>(seq.size());
++    const int t0 = rst_at >= 0 ? rst_at + 1 : 0;      // arranque de la corrida que se mira
++    ResetRun r;
++    for (int c = 0; c < t0 + n + LATENCY + 16; ++c) {
++        const bool rst = (c == rst_at);
++        const int  k   = c < t0 ? c : c - t0;
++        const bool v   = rst || k < n;
++        const auto x   = rst ? std::complex<double>(0.4, -0.3) : (k < n ? seq[k] : std::complex<double>(0, 0));
++        dut.i_rst   = fft1d_r22sdf::bit_t(rst);
++        dut.i_valid = fft1d_r22sdf::bit_t(v);
++        dut.i_re    = in_t(v ? x.real() : 0.0);
++        dut.i_im    = in_t(v ? x.imag() : 0.0);
++        sim.cycle();
++        if (c < t0) continue;
++        if (dut.o_valid.value().to_bool()) {
++            r.out.emplace_back(static_cast<double>(dut.o_re.value()), static_cast<double>(dut.o_im.value()));
++            r.valid_cycle.push_back(c - t0);
++        }
++        if (dut.o_last.value().to_bool()) r.last_cycle.push_back(c - t0);
++    }
++    return r;
++}
++
++TEST(Fft1dR22Sdf, ResetMidFrame)
++{
++    std::vector<std::complex<double>> seq;
++    for (int f = 0; f < 3; ++f) {
++        const auto x = apply_headroom(gen_complex_sine(0.3 + 0.1 * f, 3 + 5 * f));
++        seq.insert(seq.end(), x.begin(), x.end());
++    }
++    const ResetRun ref = run_frames_with_reset(seq, -1);
++    ASSERT_EQ(static_cast<int>(ref.out.size()), 3 * N);
++    ASSERT_EQ(static_cast<int>(ref.last_cycle.size()), 3);
++
++    // a mitad de la entrada del frame 1; a mitad de la salida del frame 0
++    // (la entrada del 1 o del 2 en curso); en la ultima salida del frame 0
++    for (const int rst_at : {N + N / 2, static_cast<int>(LATENCY) + N / 2, static_cast<int>(LATENCY) + N - 1}) {
++        const ResetRun r = run_frames_with_reset(seq, rst_at);
++        ASSERT_EQ(r.out.size(), ref.out.size()) << "reset en el ciclo " << rst_at;
++        EXPECT_TRUE(r.out == ref.out) << "valores distintos despues del reset en " << rst_at;
++        EXPECT_TRUE(r.valid_cycle == ref.valid_cycle) << "o_valid en otros ciclos despues del reset en " << rst_at;
++        EXPECT_TRUE(r.last_cycle == ref.last_cycle) << "o_last en otros ciclos despues del reset en " << rst_at;
++    }
++}
++
+ } // namespace
+\ No newline at end of file
+diff --git a/modules/fft2d/cpp/fft2d.hpp b/modules/fft2d/cpp/fft2d.hpp
+index 2bd312d..f833b57 100644
+--- a/modules/fft2d/cpp/fft2d.hpp
++++ b/modules/fft2d/cpp/fft2d.hpp
+@@ -36,6 +36,13 @@
+ // la frontera 2 pone el dato en 0 cuando no hay valid (como el nucleo 1 a su
+ // salida): el nucleo 2 ve ceros en los huecos entre bobinas, igual que antes.
+ //
++// i_rst (sincronico, activo alto; rtl/fft2d.v): va a los dos nucleos y al
++// corner_turn, y lleva a 0 los valid de las fronteras y el contador de salida
++// (los datos de las fronteras no se resetean). La muestra del ciclo del reset
++// se descarta. Despues del reset la fft2d arranca como recien configurada: la
++// memoria tiene basura de antes, pero el lector solo lee lo que escribio la
++// bobina actual y el generador vuelve a la fase 0.
++//
+ // Latencia hasta el primer o_valid, con la misma convencion que el modelo 1D
+ // (la muestra 0 entra antes del flanco 0; una salida "en el ciclo c" esta
+ // despues del flanco c). Con esa convencion un registro solo tiene latencia 0 y
+@@ -260,6 +267,7 @@ public:
+     /*
+      * Ports
+      */
++    rtl::InPort<bit_t> i_rst;        // sincronico, activo alto
+     rtl::InPort<bit_t> i_valid;
+     rtl::InPort<in_t>  i_re;
+     rtl::InPort<in_t>  i_im;
+@@ -306,6 +314,7 @@ public:
+         b2_data.set_initial_value(sample_t{});
+         out_count.set_initial_value(0);
+ 
++        i_rst   = bit_t(false);
+         o_valid = bit_t(false);
+         o_last  = bit_t(false);
+         o_re    = out_t(0);
+@@ -315,20 +324,23 @@ public:
+ 
+     void combinational() override
+     {
++        const bit_t rst = i_rst.value();
++
+         // nucleo 1: los puertos de entrada del top
++        core1_.i_rst   = rst;
+         core1_.i_valid = i_valid.value();
+         core1_.i_re    = i_re.value();
+         core1_.i_im    = i_im.value();
+         core1_.combinational();
+ 
+-        // corner_turn: la frontera 1. Sin reset por ahora (i_rst = 0): el
+-        // modelo 1D no tiene i_rst; el de la fft2d llega con el RTL.
+-        ct_.i_rst   = bit_t(false);
++        // corner_turn: la frontera 1
++        ct_.i_rst   = rst;
+         ct_.i_valid = bit_t(b1_valid.o);
+         ct_.i_data  = b1_data.o;
+         ct_.combinational();
+ 
+         // nucleo 2: la frontera 2 (out_t -> in_t, exacto: static_assert arriba)
++        core2_.i_rst   = rst;
+         core2_.i_valid = bit_t(b2_valid.o);
+         core2_.i_re    = in_t(b2_data.o.re);
+         core2_.i_im    = in_t(b2_data.o.im);
+@@ -362,6 +374,13 @@ public:
+         if (core2_.o_valid.value().to_bool()) {
+             out_count.i = (out_count.o == t_ - 1) ? 0 : out_count.o + 1;
+         }
++
++        // reset sincronico (los nucleos y el corner_turn lo ven por su puerto)
++        if (i_rst.value().to_bool()) {
++            b1_valid.i  = false;
++            b2_valid.i  = false;
++            out_count.i = 0;
++        }
+     }
+ 
+ private:
+diff --git a/modules/fft2d/implementation/fft2d_impl_regression.json b/modules/fft2d/implementation/fft2d_impl_regression.json
+index f04716d..3c0b694 100644
+--- a/modules/fft2d/implementation/fft2d_impl_regression.json
++++ b/modules/fft2d/implementation/fft2d_impl_regression.json
+@@ -2,8 +2,25 @@
+   "regression_dir": "build/implementation",
+   "defaults": {
+     "PART_NAME": "xck26-sfvc784-2LV-c",
+-    "CLOCK_PERIOD_NS": 5.000,
+-    "CLOCK_UNCERTAINTY_NS": 0.05
++    "CLOCK_PERIOD_NS": 5.0,
++    "CLOCK_UNCERTAINTY_NS": 0.05,
++    "limits": {
++      "MIN_URAM": 64,
++      "MAX_URAM": 64,
++      "MIN_DSP": 32,
++      "MAX_DSP": 32,
++      "MAX_BRAM": 8
++    }
+   },
+-  "cases": []
++  "cases": [
++    {
++      "name": "n1024x512_m801_384",
++      "N1": 1024,
++      "N2": 512,
++      "SCALE_MASK1": 801,
++      "SCALE_MASK2": 384,
++      "TW_DIR1": "twiddles/n1024_tw18",
++      "TW_DIR2": "twiddles/n512_tw18"
++    }
++  ]
+ }
+diff --git a/modules/fft2d/implementation/fft2d_wrapper_impl.v b/modules/fft2d/implementation/fft2d_wrapper_impl.v
+index 25d912d..1a6242c 100644
+--- a/modules/fft2d/implementation/fft2d_wrapper_impl.v
++++ b/modules/fft2d/implementation/fft2d_wrapper_impl.v
+@@ -1,16 +1,201 @@
++`timescale 1ns/1ps
+ `default_nettype none
++`ifndef FFT2D_WRAPPER_IMPL_V
++`define FFT2D_WRAPPER_IMPL_V
++`include "fft2d.v"
+ 
+ /*
+- * Wrapper de implementación para fft2d.
+- *
+- * Puede ser equivalente al wrapper de síntesis, cambiando el nombre del top.
++ * Parametros: mismos defines y defaults que el RTL, el modelo y el tb.sv. Un caso
++ * del JSON que no los menciona sintetiza la configuracion de produccion: 1024 x 512,
++ * 20/18/16, mascaras 801 / 384, INVERSE = 1, CMUL_PIPE = 1, ROUND_CONV = 1,
++ * corner_turn con RD_LAT = 8, K0 = 0, memoria inferida y cascadas de 16 URAM.
+  */
+-module fft2d_wrapper_impl (
+-    input wire i_clock
++`ifndef FFT2D_N1
++`define FFT2D_N1 1024
++`endif
++`ifndef FFT2D_N2
++`define FFT2D_N2 512
++`endif
++`ifndef FFT2D_NB
++`define FFT2D_NB 20
++`endif
++`ifndef FFT2D_NBF
++`define FFT2D_NBF (`FFT2D_NB - 1)
++`endif
++`ifndef FFT2D_NB_TW
++`define FFT2D_NB_TW 18
++`endif
++`ifndef FFT2D_NBF_TW
++`define FFT2D_NBF_TW (`FFT2D_NB_TW - (`FFT2D_NB - `FFT2D_NBF))
++`endif
++`ifndef FFT2D_NB_IN
++`define FFT2D_NB_IN 16
++`endif
++`ifndef FFT2D_NBF_IN
++`define FFT2D_NBF_IN (`FFT2D_NB_IN - (`FFT2D_NB - `FFT2D_NBF))
++`endif
++`ifndef FFT2D_NB_OUT
++`define FFT2D_NB_OUT 16
++`endif
++`ifndef FFT2D_NBF_OUT
++`define FFT2D_NBF_OUT (`FFT2D_NB_OUT - (`FFT2D_NB - `FFT2D_NBF))
++`endif
++`ifndef FFT2D_SCALE_MASK1
++`define FFT2D_SCALE_MASK1 801
++`endif
++`ifndef FFT2D_SCALE_MASK2
++`define FFT2D_SCALE_MASK2 384
++`endif
++// Sin comillas: STRINGIFY las agrega. Relativos a fft1d_r22sdf/rtl (Vivado busca
++// los .mem del $readmemh junto al fuente que lo llama, fft1d_r22sdf_unit.v).
++`ifndef FFT2D_TW_DIR1
++`define FFT2D_TW_DIR1 twiddles/n1024_tw18
++`endif
++`ifndef FFT2D_TW_DIR2
++`define FFT2D_TW_DIR2 twiddles/n512_tw18
++`endif
++`ifndef FFT2D_CMUL_PIPE
++`define FFT2D_CMUL_PIPE 1
++`endif
++`ifndef FFT2D_INVERSE
++`define FFT2D_INVERSE 1
++`endif
++`ifndef FFT2D_ROUND_CONV
++`define FFT2D_ROUND_CONV 1
++`endif
++`ifndef FFT2D_CT_RD_LAT
++`define FFT2D_CT_RD_LAT 8
++`endif
++`ifndef FFT2D_CT_K0
++`define FFT2D_CT_K0 0
++`endif
++`ifndef FFT2D_CT_MEM_IMPL
++`define FFT2D_CT_MEM_IMPL 0
++`endif
++`ifndef FFT2D_CT_CASCADE_HEIGHT
++`define FFT2D_CT_CASCADE_HEIGHT 16
++`endif
++
++`define FFT2D_STRINGIFY(x) `"x`"
++
++// -----------------------------------------------------------------------------
++// fft2d_wrapper_impl (copia de fft2d_wrapper_synth; solo cambia el nombre del top)
++//
++// Como los arneses del nucleo FFT y del corner_turn: se registran las entradas y
++// las salidas para aislar los tramos IBUF -> primer registro y ultimo registro ->
++// OBUF (sin set_input_delay / set_output_delay no estan restringidos). Asi el WNS
++// es el de los caminos internos de los dos nucleos, del corner_turn y de los
++// registros de frontera entre ellos.
++//
++// Pines: reloj, i_rst, i_valid y 2*NB_IN de entrada; o_valid, o_last, o_err y
++// 2*NB_OUT de salida. Con 16 + 16 bits, 35 + 35 = 70 de los 186 de I/O de la PL
++// del XCK26 en el SFVC784 (H34).
++//
++// Lo que tiene que dar con los defaults: 64 URAM (corner_turn) y 32 DSP (16 por
++// nucleo, H-cmul). Menos DSP quiere decir que alguna ROM de twiddles no cargo y
++// Vivado la propago como constante.
++// -----------------------------------------------------------------------------
++module fft2d_wrapper_impl #(
++    parameter int          N1           = `FFT2D_N1,
++    parameter int          N2           = `FFT2D_N2,
++    parameter int          NB           = `FFT2D_NB,
++    parameter int          NBF          = `FFT2D_NBF,
++    parameter int          NB_TW        = `FFT2D_NB_TW,
++    parameter int          NBF_TW       = `FFT2D_NBF_TW,
++    parameter int          NB_IN        = `FFT2D_NB_IN,
++    parameter int          NBF_IN       = `FFT2D_NBF_IN,
++    parameter int          NB_OUT       = `FFT2D_NB_OUT,
++    parameter int          NBF_OUT      = `FFT2D_NBF_OUT,
++    parameter logic [31:0] SCALE_MASK1  = `FFT2D_SCALE_MASK1,
++    parameter logic [31:0] SCALE_MASK2  = `FFT2D_SCALE_MASK2,
++    parameter bit          CMUL_PIPE    = `FFT2D_CMUL_PIPE,
++    parameter bit          INVERSE      = `FFT2D_INVERSE,
++    parameter bit          ROUND_CONV   = `FFT2D_ROUND_CONV,
++    parameter int          CT_RD_LAT    = `FFT2D_CT_RD_LAT,
++    parameter int          CT_K0        = `FFT2D_CT_K0,
++    parameter int          CT_MEM_IMPL  = `FFT2D_CT_MEM_IMPL,
++    parameter int          CT_CASCADE_HEIGHT = `FFT2D_CT_CASCADE_HEIGHT
++)(
++    input  wire                 i_clock,
++    input  wire                 i_rst,
++    input  wire                 i_valid,
++    input  wire [2*NB_IN-1:0]   i_cplx_sample,
++    output wire                 o_valid,
++    output wire                 o_last,
++    output wire                 o_err,
++    output wire [2*NB_OUT-1:0]  o_cplx_sample
+ );
+ 
+-    // Implement implementation wrapper
++    localparam string TW_DIR1 = `FFT2D_STRINGIFY(`FFT2D_TW_DIR1);
++    localparam string TW_DIR2 = `FFT2D_STRINGIFY(`FFT2D_TW_DIR2);
+ 
+-endmodule
++    // -------------------------------------------------- registros de entrada
++    reg                r_rst   = 1'b1;
++    reg                r_valid = 1'b0;
++    reg [2*NB_IN-1:0]  r_data  = '0;
++
++    always @(posedge i_clock) begin
++        r_rst   <= i_rst;
++        r_valid <= i_valid;
++        r_data  <= i_cplx_sample;
++    end
++
++    // --------------------------------------------------------------- DUT
++    wire                w_o_valid, w_o_last, w_o_err;
++    wire [2*NB_OUT-1:0] w_o_data;
+ 
++    fft2d #(
++        .N1                (N1),
++        .N2                (N2),
++        .NB                (NB),
++        .NBF               (NBF),
++        .TW_DIR1           (TW_DIR1),
++        .TW_DIR2           (TW_DIR2),
++        .TW_FROM_FILE      (1'b1),
++        .SCALE_MASK1       (SCALE_MASK1),
++        .SCALE_MASK2       (SCALE_MASK2),
++        .NB_TW             (NB_TW),
++        .NBF_TW            (NBF_TW),
++        .NB_IN             (NB_IN),
++        .NBF_IN            (NBF_IN),
++        .NB_OUT            (NB_OUT),
++        .NBF_OUT           (NBF_OUT),
++        .CMUL_PIPE         (CMUL_PIPE),
++        .INVERSE           (INVERSE),
++        .ROUND_CONV        (ROUND_CONV),
++        .CT_RD_LAT         (CT_RD_LAT),
++        .CT_K0             (CT_K0),
++        .CT_MEM_IMPL       (CT_MEM_IMPL),
++        .CT_CASCADE_HEIGHT (CT_CASCADE_HEIGHT)
++    ) u_dut (
++        .i_clock       (i_clock),
++        .i_rst         (r_rst),
++        .i_valid       (r_valid),
++        .i_cplx_sample (r_data),
++        .o_valid       (w_o_valid),
++        .o_last        (w_o_last),
++        .o_err         (w_o_err),
++        .o_cplx_sample (w_o_data)
++    );
++
++    // -------------------------------------------------- registros de salida
++    reg                r_o_valid = 1'b0;
++    reg                r_o_last  = 1'b0;
++    reg                r_o_err   = 1'b0;
++    reg [2*NB_OUT-1:0] r_o_data  = '0;
++
++    always @(posedge i_clock) begin
++        r_o_valid <= w_o_valid;
++        r_o_last  <= w_o_last;
++        r_o_err   <= w_o_err;
++        r_o_data  <= w_o_data;
++    end
++
++    assign o_valid       = r_o_valid;
++    assign o_last        = r_o_last;
++    assign o_err         = r_o_err;
++    assign o_cplx_sample = r_o_data;
++
++endmodule
++`endif
+ `default_nettype wire
+diff --git a/modules/fft2d/rtl/fft2d.v b/modules/fft2d/rtl/fft2d.v
+index 0458f15..3342c34 100644
+--- a/modules/fft2d/rtl/fft2d.v
++++ b/modules/fft2d/rtl/fft2d.v
+@@ -1,11 +1,223 @@
+ `timescale 1ns/1ps
+ `default_nettype none
++`ifndef FFT2D_V
++`define FFT2D_V
++`include "fft1d_r22sdf.v"
++`include "corner_turn.v"
++// -----------------------------------------------------------------------------
++// fft2d -- IFFT 2D por bobina: dos nucleos fft1d_r22sdf (uno por pasada) y el
++// corner-turn in situ en URAM entre los dos (doc/diseno_fft2d.md F1-F6, plan
++// seccion 9, paso 4). Especificacion ciclo a ciclo: cpp/fft2d.hpp (el vm los
++// compara linea a linea).
++//
++//   i_* -> nucleo 1 (N1, pasada 1 sobre r) -> registro -> corner_turn
++//       -> registro -> nucleo 2 (N2, pasada 2 sobre k') -> o_*
++//
++// Entrada por bobina: N2 filas k' de N1 muestras r, cada fila SIN huecos (el
++// nucleo SDF lo exige; entre filas puede haber huecos). Salida: muestra
++// o = t1 * N2 + t2 de la bobina = A[p = br(t2), x = br(t1)] (bit-reversed en
++// los dos ejes), una por ciclo y sin huecos dentro de la bobina, con
++//
++//   A = 2^-(S1+S2) * sum_{k', r} K[k', r] e^{+j2pi(r x / N1 + k' p / N2)}
++//
++// (INVERSE = 1). o_last marca la ultima muestra de cada bobina.
++//
++// Registros de frontera (valid + dato) entre el nucleo 1 y el corner_turn y
++// entre el corner_turn y el nucleo 2: cortan las rutas entre la columna de URAM
++// y los DSP. El segundo pone el dato en 0 cuando no hay valid (el nucleo 2 ve
++// ceros en los huecos, como con el nucleo 1 a la salida).
++//
++// Latencia hasta el primer o_valid (convencion de la FFT: la muestra 0 entra
++// antes del flanco 0; cada conexion entre modulos suma 1):
++//
++//   L2D = L1 + (N2 - 1) * N1 + CT_K0 + (CT_RD_LAT + 2) + 4 + L2
++//       = 1040 + 523264 + 0 + 10 + 4 + 527 = 524845 con 1024 x 512
++//
++// o_err: el pulso del corner_turn (lectura vieja o disparo con el lector
++// ocupado). Con la entrada de la fft2d no puede prenderse (el nucleo 1 entrega
++// filas contiguas a <= 1 muestra por ciclo); queda para el registro de estado.
++//
++// i_rst: sincronico, activo alto. Va a los dos nucleos y al corner_turn y
++// borra los valid de las fronteras y el contador de salida; los datos de las
++// fronteras no se resetean. Despues del reset la fft2d arranca como recien
++// configurada (el generador del corner_turn vuelve a la fase 0).
++//
++// Formatos: los de fft1d_r22sdf, comunes a los dos nucleos (datapath NB/NBF,
++// twiddles NB_TW, puertos NB_IN y NB_OUT). El corner_turn guarda la salida de
++// la pasada 1 (2 * NB_OUT bits, NB_OUT par) y la pasada 2 la toma en Q(NB_IN):
++// la conversion solo ensancha (cableado), y una guarda corta si perderia bits.
++//
++// Los parametros nuevos van al final (instancias posicionales).
++// -----------------------------------------------------------------------------
++module fft2d #(
++  parameter int    N1          = 1024,                // pasada 1: largo de fila (readout)
++  parameter int    N2          = 512,                 // pasada 2: filas por bobina (phase-encode)
++  parameter int    NB          = 20,                  // datapath de los nucleos
++  parameter int    NBF         = NB - 1,
++  parameter        TW_DIR1     = "twiddles/n1024_tw18",
++  parameter        TW_DIR2     = "twiddles/n512_tw18",
++  parameter bit    TW_FROM_FILE = 1'b1,
++  parameter logic [31:0] SCALE_MASK1 = 32'd801,        // provisorias (bitacora 4.8)
++  parameter logic [31:0] SCALE_MASK2 = 32'd384,
++  parameter int    NB_TW       = 18,
++  parameter int    NBF_TW      = NB_TW  - (NB - NBF),
++  parameter int    NB_IN       = 16,
++  parameter int    NBF_IN      = NB_IN  - (NB - NBF),
++  parameter int    NB_OUT      = 16,
++  parameter int    NBF_OUT     = NB_OUT - (NB - NBF),
++  parameter bit    CMUL_PIPE   = 1'b1,
++  parameter bit    INVERSE     = 1'b1,
++  parameter bit    ROUND_CONV  = 1'b1,
++  parameter int    CT_RD_LAT   = 8,                   // corner_turn: etapas de lectura (F6)
++  parameter int    CT_K0       = 0,                   // corner_turn: muestra de disparo de la ultima fila
++  parameter int    CT_MEM_IMPL = 0,                   // corner_turn: 0 inferida, 1 xpm_memory
++  parameter int    CT_CASCADE_HEIGHT = 16             // corner_turn: 4 cadenas de 16 URAM (H40)
++)(
++  input  wire                 i_clock,
++  input  wire                 i_rst,          // sincronico, activo alto
++  input  wire                 i_valid,
++  input  wire [2*NB_IN-1:0]   i_cplx_sample,  // {im, re}
++  output wire                 o_valid,
++  output wire                 o_last,         // ultima muestra de la bobina
++  output wire                 o_err,          // pulso del corner_turn
++  output wire [2*NB_OUT-1:0]  o_cplx_sample   // {im, re}, 0 sin o_valid
++);
+ 
+-/*
+- * Implement RTL for fft2d.
+- */
+-module fft2d();
++  localparam int LOG2_T = $clog2(N1) + $clog2(N2);
++  localparam int SH_2   = NBF_IN - NBF_OUT;   // salida de la pasada 1 -> entrada de la pasada 2
+ 
+-endmodule
++  // ------------------------------------------------- chequeo de parametros
++  // Doble $fatal: el de elaboracion lo respetan Vivado y XSim; iverilog lo
++  // ignora en silencio, asi que el del initial lo hace cortar en tiempo 0. Los
++  // de N, NB y formatos de cada nucleo y del corner_turn estan en sus modulos.
++  `ifndef __SYNTHESIS__
++    generate
++      if (NBF_IN < NBF_OUT || (NB_IN - NBF_IN) < (NB_OUT - NBF_OUT)) begin : g_err_pass2
++        $fatal(1, "fft2d: la salida de la pasada 1 Q(%0d,%0d) no entra sin perdida en la entrada de la pasada 2 Q(%0d,%0d)", NB_OUT, NBF_OUT, NB_IN, NBF_IN);
++        initial $fatal(1, "fft2d: la salida de la pasada 1 Q(%0d,%0d) no entra sin perdida en la entrada de la pasada 2 Q(%0d,%0d)", NB_OUT, NBF_OUT, NB_IN, NBF_IN);
++      end
++    endgenerate
++  `endif // __SYNTHESIS__
++
++  // ============================================================ pasada 1
++  wire                w_c1_valid;
++  wire [2*NB_OUT-1:0] w_c1_data;
++
++  fft1d_r22sdf #(
++    .N            (N1),
++    .NB           (NB),
++    .NBF          (NBF),
++    .TW_DIR       (TW_DIR1),
++    .TW_FROM_FILE (TW_FROM_FILE),
++    .SCALE_MASK   (SCALE_MASK1),
++    .NB_TW        (NB_TW),
++    .NBF_TW       (NBF_TW),
++    .NB_IN        (NB_IN),
++    .NBF_IN       (NBF_IN),
++    .NB_OUT       (NB_OUT),
++    .NBF_OUT      (NBF_OUT),
++    .CMUL_PIPE    (CMUL_PIPE),
++    .INVERSE      (INVERSE),
++    .ROUND_CONV   (ROUND_CONV)
++  ) u_pass1 (
++    .i_clock       (i_clock),
++    .i_rst         (i_rst),
++    .i_valid       (i_valid),
++    .i_cplx_sample (i_cplx_sample),
++    .o_valid       (w_c1_valid),
++    .o_last        (),                // fin de fila: no se usa
++    .o_cplx_sample (w_c1_data)        // ya en 0 sin valid
++  );
++
++  // ------------------------------------------- frontera 1: nucleo 1 -> CT
++  reg                r_b1_valid = 1'b0;
++  reg [2*NB_OUT-1:0] r_b1_data  = '0;
++  always @(posedge i_clock) begin
++    if (i_rst) r_b1_valid <= 1'b0;
++    else       r_b1_valid <= w_c1_valid;
++    r_b1_data <= w_c1_data;
++  end
++
++  // ========================================================= corner-turn
++  wire                w_ct_valid, w_ct_err;
++  wire [2*NB_OUT-1:0] w_ct_data;
++
++  corner_turn #(
++    .N1             (N1),
++    .N2             (N2),
++    .NB             (NB_OUT),
++    .RD_LAT         (CT_RD_LAT),
++    .K0             (CT_K0),
++    .ADDR_MODE      (0),              // generador A (F4): el orden de salida de arriba
++    .MEM_IMPL       (CT_MEM_IMPL),
++    .CASCADE_HEIGHT (CT_CASCADE_HEIGHT)
++  ) u_ct (
++    .i_clock (i_clock),
++    .i_rst   (i_rst),
++    .i_valid (r_b1_valid),
++    .i_data  (r_b1_data),
++    .o_valid (w_ct_valid),
++    .o_last  (),                      // = o_last de la fft2d corrido L2 + 1 ciclos; se recuenta abajo
++    .o_err   (w_ct_err),
++    .o_data  (w_ct_data)
++  );
++
++  // ------------------------------------------- frontera 2: CT -> nucleo 2
++  reg                r_b2_valid = 1'b0;
++  reg [2*NB_OUT-1:0] r_b2_data  = '0;
++  always @(posedge i_clock) begin
++    if (i_rst) r_b2_valid <= 1'b0;
++    else       r_b2_valid <= w_ct_valid;
++    r_b2_data <= w_ct_valid ? w_ct_data : '0;
++  end
+ 
++  // Q(NB_OUT, NBF_OUT) -> Q(NB_IN, NBF_IN): solo ensancha (ceros abajo,
++  // extension de signo arriba). Con los defaults (16/15 y 16/15) es cableado.
++  wire signed [NB_OUT-1:0] w_b2_re = $signed(r_b2_data[0      +: NB_OUT]);
++  wire signed [NB_OUT-1:0] w_b2_im = $signed(r_b2_data[NB_OUT +: NB_OUT]);
++  wire signed [NB_IN-1:0]  w_c2_re = NB_IN'(w_b2_re) <<< SH_2;
++  wire signed [NB_IN-1:0]  w_c2_im = NB_IN'(w_b2_im) <<< SH_2;
++
++  // ============================================================ pasada 2
++  wire w_c2_valid;
++
++  fft1d_r22sdf #(
++    .N            (N2),
++    .NB           (NB),
++    .NBF          (NBF),
++    .TW_DIR       (TW_DIR2),
++    .TW_FROM_FILE (TW_FROM_FILE),
++    .SCALE_MASK   (SCALE_MASK2),
++    .NB_TW        (NB_TW),
++    .NBF_TW       (NBF_TW),
++    .NB_IN        (NB_IN),
++    .NBF_IN       (NBF_IN),
++    .NB_OUT       (NB_OUT),
++    .NBF_OUT      (NBF_OUT),
++    .CMUL_PIPE    (CMUL_PIPE),
++    .INVERSE      (INVERSE),
++    .ROUND_CONV   (ROUND_CONV)
++  ) u_pass2 (
++    .i_clock       (i_clock),
++    .i_rst         (i_rst),
++    .i_valid       (r_b2_valid),
++    .i_cplx_sample ({w_c2_im, w_c2_re}),
++    .o_valid       (w_c2_valid),
++    .o_last        (),                // fin de columna: no se usa
++    .o_cplx_sample (o_cplx_sample)    // ya en 0 sin valid
++  );
++
++  // ------------------------------------------------- o_last por bobina
++  reg [LOG2_T-1:0] r_out_count = '0;
++  always @(posedge i_clock) begin
++    if (i_rst)           r_out_count <= '0;
++    else if (w_c2_valid) r_out_count <= r_out_count + 1'b1;   // T = 2^LOG2_T: da la vuelta solo
++  end
++
++  assign o_valid = w_c2_valid;
++  assign o_last  = w_c2_valid && (r_out_count == LOG2_T'((1 << LOG2_T) - 1));
++  assign o_err   = w_ct_err;
++
++endmodule
++`endif
+ `default_nettype wire
+diff --git a/modules/fft2d/synthesis/fft2d_synth_regression.json b/modules/fft2d/synthesis/fft2d_synth_regression.json
+index 1e2c7f0..44453e0 100644
+--- a/modules/fft2d/synthesis/fft2d_synth_regression.json
++++ b/modules/fft2d/synthesis/fft2d_synth_regression.json
+@@ -2,8 +2,25 @@
+   "regression_dir": "build/synthesis",
+   "defaults": {
+     "PART_NAME": "xck26-sfvc784-2LV-c",
+-    "CLOCK_PERIOD_NS": 5.000,
+-    "CLOCK_UNCERTAINTY_NS": 0.05
++    "CLOCK_PERIOD_NS": 5.0,
++    "CLOCK_UNCERTAINTY_NS": 0.05,
++    "limits": {
++      "MIN_URAM": 64,
++      "MAX_URAM": 64,
++      "MIN_DSP": 32,
++      "MAX_DSP": 32,
++      "MAX_BRAM": 8
++    }
+   },
+-  "cases": []
++  "cases": [
++    {
++      "name": "n1024x512_m801_384",
++      "N1": 1024,
++      "N2": 512,
++      "SCALE_MASK1": 801,
++      "SCALE_MASK2": 384,
++      "TW_DIR1": "twiddles/n1024_tw18",
++      "TW_DIR2": "twiddles/n512_tw18"
++    }
++  ]
+ }
+diff --git a/modules/fft2d/synthesis/fft2d_wrapper_synth.v b/modules/fft2d/synthesis/fft2d_wrapper_synth.v
+index 75df589..985a0bb 100644
+--- a/modules/fft2d/synthesis/fft2d_wrapper_synth.v
++++ b/modules/fft2d/synthesis/fft2d_wrapper_synth.v
+@@ -1,20 +1,201 @@
++`timescale 1ns/1ps
+ `default_nettype none
++`ifndef FFT2D_WRAPPER_SYNTH_V
++`define FFT2D_WRAPPER_SYNTH_V
++`include "fft2d.v"
+ 
+ /*
+- * Synthesis wrapper for fft2d.
+- *
+- * Recomendación:
+- * - registrar entradas
+- * - instanciar el DUT
+- * - registrar salidas
+- * - exponer i_clock
++ * Parametros: mismos defines y defaults que el RTL, el modelo y el tb.sv. Un caso
++ * del JSON que no los menciona sintetiza la configuracion de produccion: 1024 x 512,
++ * 20/18/16, mascaras 801 / 384, INVERSE = 1, CMUL_PIPE = 1, ROUND_CONV = 1,
++ * corner_turn con RD_LAT = 8, K0 = 0, memoria inferida y cascadas de 16 URAM.
+  */
+-module fft2d_wrapper_synth (
+-    input wire i_clock
++`ifndef FFT2D_N1
++`define FFT2D_N1 1024
++`endif
++`ifndef FFT2D_N2
++`define FFT2D_N2 512
++`endif
++`ifndef FFT2D_NB
++`define FFT2D_NB 20
++`endif
++`ifndef FFT2D_NBF
++`define FFT2D_NBF (`FFT2D_NB - 1)
++`endif
++`ifndef FFT2D_NB_TW
++`define FFT2D_NB_TW 18
++`endif
++`ifndef FFT2D_NBF_TW
++`define FFT2D_NBF_TW (`FFT2D_NB_TW - (`FFT2D_NB - `FFT2D_NBF))
++`endif
++`ifndef FFT2D_NB_IN
++`define FFT2D_NB_IN 16
++`endif
++`ifndef FFT2D_NBF_IN
++`define FFT2D_NBF_IN (`FFT2D_NB_IN - (`FFT2D_NB - `FFT2D_NBF))
++`endif
++`ifndef FFT2D_NB_OUT
++`define FFT2D_NB_OUT 16
++`endif
++`ifndef FFT2D_NBF_OUT
++`define FFT2D_NBF_OUT (`FFT2D_NB_OUT - (`FFT2D_NB - `FFT2D_NBF))
++`endif
++`ifndef FFT2D_SCALE_MASK1
++`define FFT2D_SCALE_MASK1 801
++`endif
++`ifndef FFT2D_SCALE_MASK2
++`define FFT2D_SCALE_MASK2 384
++`endif
++// Sin comillas: STRINGIFY las agrega. Relativos a fft1d_r22sdf/rtl (Vivado busca
++// los .mem del $readmemh junto al fuente que lo llama, fft1d_r22sdf_unit.v).
++`ifndef FFT2D_TW_DIR1
++`define FFT2D_TW_DIR1 twiddles/n1024_tw18
++`endif
++`ifndef FFT2D_TW_DIR2
++`define FFT2D_TW_DIR2 twiddles/n512_tw18
++`endif
++`ifndef FFT2D_CMUL_PIPE
++`define FFT2D_CMUL_PIPE 1
++`endif
++`ifndef FFT2D_INVERSE
++`define FFT2D_INVERSE 1
++`endif
++`ifndef FFT2D_ROUND_CONV
++`define FFT2D_ROUND_CONV 1
++`endif
++`ifndef FFT2D_CT_RD_LAT
++`define FFT2D_CT_RD_LAT 8
++`endif
++`ifndef FFT2D_CT_K0
++`define FFT2D_CT_K0 0
++`endif
++`ifndef FFT2D_CT_MEM_IMPL
++`define FFT2D_CT_MEM_IMPL 0
++`endif
++`ifndef FFT2D_CT_CASCADE_HEIGHT
++`define FFT2D_CT_CASCADE_HEIGHT 16
++`endif
++
++`define FFT2D_STRINGIFY(x) `"x`"
++
++// -----------------------------------------------------------------------------
++// fft2d_wrapper_synth
++//
++// Como los arneses del nucleo FFT y del corner_turn: se registran las entradas y
++// las salidas para aislar los tramos IBUF -> primer registro y ultimo registro ->
++// OBUF (sin set_input_delay / set_output_delay no estan restringidos). Asi el WNS
++// es el de los caminos internos de los dos nucleos, del corner_turn y de los
++// registros de frontera entre ellos.
++//
++// Pines: reloj, i_rst, i_valid y 2*NB_IN de entrada; o_valid, o_last, o_err y
++// 2*NB_OUT de salida. Con 16 + 16 bits, 35 + 35 = 70 de los 186 de I/O de la PL
++// del XCK26 en el SFVC784 (H34).
++//
++// Lo que tiene que dar con los defaults: 64 URAM (corner_turn) y 32 DSP (16 por
++// nucleo, H-cmul). Menos DSP quiere decir que alguna ROM de twiddles no cargo y
++// Vivado la propago como constante.
++// -----------------------------------------------------------------------------
++module fft2d_wrapper_synth #(
++    parameter int          N1           = `FFT2D_N1,
++    parameter int          N2           = `FFT2D_N2,
++    parameter int          NB           = `FFT2D_NB,
++    parameter int          NBF          = `FFT2D_NBF,
++    parameter int          NB_TW        = `FFT2D_NB_TW,
++    parameter int          NBF_TW       = `FFT2D_NBF_TW,
++    parameter int          NB_IN        = `FFT2D_NB_IN,
++    parameter int          NBF_IN       = `FFT2D_NBF_IN,
++    parameter int          NB_OUT       = `FFT2D_NB_OUT,
++    parameter int          NBF_OUT      = `FFT2D_NBF_OUT,
++    parameter logic [31:0] SCALE_MASK1  = `FFT2D_SCALE_MASK1,
++    parameter logic [31:0] SCALE_MASK2  = `FFT2D_SCALE_MASK2,
++    parameter bit          CMUL_PIPE    = `FFT2D_CMUL_PIPE,
++    parameter bit          INVERSE      = `FFT2D_INVERSE,
++    parameter bit          ROUND_CONV   = `FFT2D_ROUND_CONV,
++    parameter int          CT_RD_LAT    = `FFT2D_CT_RD_LAT,
++    parameter int          CT_K0        = `FFT2D_CT_K0,
++    parameter int          CT_MEM_IMPL  = `FFT2D_CT_MEM_IMPL,
++    parameter int          CT_CASCADE_HEIGHT = `FFT2D_CT_CASCADE_HEIGHT
++)(
++    input  wire                 i_clock,
++    input  wire                 i_rst,
++    input  wire                 i_valid,
++    input  wire [2*NB_IN-1:0]   i_cplx_sample,
++    output wire                 o_valid,
++    output wire                 o_last,
++    output wire                 o_err,
++    output wire [2*NB_OUT-1:0]  o_cplx_sample
+ );
+ 
+-    // Implement synthesis wrapper
++    localparam string TW_DIR1 = `FFT2D_STRINGIFY(`FFT2D_TW_DIR1);
++    localparam string TW_DIR2 = `FFT2D_STRINGIFY(`FFT2D_TW_DIR2);
+ 
+-endmodule
++    // -------------------------------------------------- registros de entrada
++    reg                r_rst   = 1'b1;
++    reg                r_valid = 1'b0;
++    reg [2*NB_IN-1:0]  r_data  = '0;
++
++    always @(posedge i_clock) begin
++        r_rst   <= i_rst;
++        r_valid <= i_valid;
++        r_data  <= i_cplx_sample;
++    end
++
++    // --------------------------------------------------------------- DUT
++    wire                w_o_valid, w_o_last, w_o_err;
++    wire [2*NB_OUT-1:0] w_o_data;
+ 
++    fft2d #(
++        .N1                (N1),
++        .N2                (N2),
++        .NB                (NB),
++        .NBF               (NBF),
++        .TW_DIR1           (TW_DIR1),
++        .TW_DIR2           (TW_DIR2),
++        .TW_FROM_FILE      (1'b1),
++        .SCALE_MASK1       (SCALE_MASK1),
++        .SCALE_MASK2       (SCALE_MASK2),
++        .NB_TW             (NB_TW),
++        .NBF_TW            (NBF_TW),
++        .NB_IN             (NB_IN),
++        .NBF_IN            (NBF_IN),
++        .NB_OUT            (NB_OUT),
++        .NBF_OUT           (NBF_OUT),
++        .CMUL_PIPE         (CMUL_PIPE),
++        .INVERSE           (INVERSE),
++        .ROUND_CONV        (ROUND_CONV),
++        .CT_RD_LAT         (CT_RD_LAT),
++        .CT_K0             (CT_K0),
++        .CT_MEM_IMPL       (CT_MEM_IMPL),
++        .CT_CASCADE_HEIGHT (CT_CASCADE_HEIGHT)
++    ) u_dut (
++        .i_clock       (i_clock),
++        .i_rst         (r_rst),
++        .i_valid       (r_valid),
++        .i_cplx_sample (r_data),
++        .o_valid       (w_o_valid),
++        .o_last        (w_o_last),
++        .o_err         (w_o_err),
++        .o_cplx_sample (w_o_data)
++    );
++
++    // -------------------------------------------------- registros de salida
++    reg                r_o_valid = 1'b0;
++    reg                r_o_last  = 1'b0;
++    reg                r_o_err   = 1'b0;
++    reg [2*NB_OUT-1:0] r_o_data  = '0;
++
++    always @(posedge i_clock) begin
++        r_o_valid <= w_o_valid;
++        r_o_last  <= w_o_last;
++        r_o_err   <= w_o_err;
++        r_o_data  <= w_o_data;
++    end
++
++    assign o_valid       = r_o_valid;
++    assign o_last        = r_o_last;
++    assign o_err         = r_o_err;
++    assign o_cplx_sample = r_o_data;
++
++endmodule
++`endif
+ `default_nettype wire
+diff --git a/modules/fft2d/testbench/fft2d_gtest.cpp b/modules/fft2d/testbench/fft2d_gtest.cpp
+index 5403c71..8b66de1 100644
+--- a/modules/fft2d/testbench/fft2d_gtest.cpp
++++ b/modules/fft2d/testbench/fft2d_gtest.cpp
+@@ -14,6 +14,10 @@
+ //      bobina, y lo mismo con huecos entre filas a la entrada. En las dos
+ //      corridas, o_err (lectura vieja o disparo con el lector ocupado en el
+ //      corner_turn) nunca se prende.
++//   4. Reset: una corrida abortada con i_rst a mitad de camino (en dos puntos:
++//      con la primera bobina saliendo y justo despues del disparo del lector)
++//      y despues la entrada entera de nuevo tiene que dar, desde el reset,
++//      exactamente la corrida limpia (valores y ciclos).
+ //
+ // El estimulo es el mismo que usa el testbench de sim para el caso
+ // (fft2d_stimulus.hpp: ruido, impulso, tono o archivo). Parametros propios:
+@@ -141,6 +145,59 @@ SimRun run_2d(const fft2d::Params& p, const std::vector<std::vector<in_t>>& ks,
+     return run;
+ }
+ 
++/*
++ * Corrida con reset: la entrada continua (todas las bobinas) hasta el ciclo
++ * rst_at, i_rst = 1 en rst_at y despues la entrada continua entera otra vez,
++ * sin hueco. En el ciclo del reset la entrada va sin valid o, con
++ * valid_in_rst, con valid y la muestra que tocaba (el reset manda y la
++ * descarta; sin hueco, el contador de entrada del nucleo 1 no se limpia solo).
++ * Devuelve solo lo que sale despues del reset, con los ciclos contados desde
++ * el ciclo siguiente al reset (asi se compara directo con la corrida limpia).
++ */
++SimRun run_2d_reset(const fft2d::Params& p, const std::vector<std::vector<in_t>>& ks, long rst_at,
++                    bool valid_in_rst)
++{
++    rtl::ClockDomain   clk;
++    fft2d::fft2d_model dut(p);
++    rtl::Simulator     sim(clk);
++    sim.add(dut);
++    sim.init();
++
++    std::vector<std::pair<in_t, in_t>> seq;
++    for (const auto& coil : ks) {
++        for (long i = 0; i < p.frame(); ++i) seq.emplace_back(coil[2 * i], coil[2 * i + 1]);
++    }
++    const long n = static_cast<long>(seq.size());
++
++    SimRun     run;
++    const long total  = static_cast<long>(N_COILS) * p.frame();
++    const long budget = rst_at + 1 + n + p.latency() + 2 * p.frame() + 16;
++
++    for (long c = 0; c < budget && static_cast<long>(run.out.size()) < total; ++c) {
++        const long k = c < rst_at ? c : c - rst_at - 1;        // muestra de la entrada
++        const bool rst = (c == rst_at);
++        const long kk  = rst ? rst_at % n : k;
++        const bool v   = rst ? valid_in_rst : k < n;
++        dut.i_rst   = fft2d::bit_t(rst);
++        dut.i_valid = fft2d::bit_t(v);
++        dut.i_re    = v ? seq[kk].first  : in_t(0);
++        dut.i_im    = v ? seq[kk].second : in_t(0);
++
++        sim.cycle();
++
++        if (c <= rst_at) continue;                              // antes del reset, o el ciclo del reset
++        const long cc = c - rst_at - 1;
++        if (dut.o_valid.value().to_bool()) {
++            run.out.emplace_back(static_cast<double>(dut.o_re.value()),
++                                 static_cast<double>(dut.o_im.value()));
++            run.valid_cycle.push_back(cc);
++        }
++        if (dut.o_last.value().to_bool()) run.last_cycle.push_back(cc);
++        if (dut.o_err.value().to_bool()) ++run.n_err;
++    }
++    return run;
++}
++
+ /*
+  * Referencia de plomeria: dos modelos 1D sueltos, cada uno en su propia
+  * simulacion. Filas de todas las bobinas por el nucleo 1; despues, por bobina,
+@@ -368,6 +425,28 @@ TEST(Fft2d, GapsBetweenRows)
+     EXPECT_EQ(g.n_err, 0) << "o_err del corner_turn con huecos entre filas";
+ }
+ 
++TEST(Fft2d, ResetMidRun)
++{
++    const Data& D = data();
++    const long  L1 = D.p.pass1.latency();
++    const long  trig = static_cast<long>(D.p.n2() - 1) * D.p.n1() + corner_turn::K0;
++
++    // con la primera bobina saliendo (el nucleo 1 ya escribe la segunda, si hay)
++    // y justo despues del disparo del lector de la primera; sin y con valid en
++    // el ciclo del reset
++    for (const bool vr : {false, true}) {
++        for (const long rst_at : {D.p.latency() + D.p.frame() / 2, L1 + trig + 3}) {
++            const SimRun r = run_2d_reset(D.p, D.ks, rst_at, vr);
++            const std::string at = "reset en el ciclo " + std::to_string(rst_at) + (vr ? " con valid" : " sin valid");
++            ASSERT_EQ(r.out.size(), D.cont.out.size()) << at;
++            EXPECT_TRUE(r.out == D.cont.out) << "valores distintos, " << at;
++            EXPECT_TRUE(r.valid_cycle == D.cont.valid_cycle) << "ciclos distintos, " << at;
++            EXPECT_TRUE(r.last_cycle == D.cont.last_cycle) << "o_last distintos, " << at;
++            EXPECT_EQ(r.n_err, 0) << "o_err, " << at;
++        }
++    }
++}
++
+ TEST(Fft2dElaboration, Guards)
+ {
+     fft2d::Params p;
+diff --git a/modules/fft2d/testbench/fft2d_tb.cpp b/modules/fft2d/testbench/fft2d_tb.cpp
+index 8db6521..64ab0bc 100644
+--- a/modules/fft2d/testbench/fft2d_tb.cpp
++++ b/modules/fft2d/testbench/fft2d_tb.cpp
+@@ -7,7 +7,7 @@
+ // streaming, una muestra por ciclo y sin huecos, y despues idle para drenar.
+ // Vuelca con VectorTraceFiles:
+ //
+-//   simulation/vectors/stimuli/in_ports/{i_valid,i_re,i_im}.dat
++//   simulation/vectors/stimuli/in_ports/{i_rst,i_valid,i_re,i_im}.dat
+ //   simulation/vectors/expected/out_ports/{o_valid,o_last,o_re,o_im,o_err}.dat
+ //   simulation/vectors/expected/out_ports/{ct_w_cnt,ct_r_cnt,out_count}.o.dat
+ //
+@@ -18,6 +18,15 @@
+ // N_CYCLES = 0 (default del JSON): automatico, latencia + N_COILS * T + 8, que
+ // alcanza justo para la ultima muestra de la ultima bobina.
+ //
++// RST_CYCLE (FFT2D_RST_CYCLE, default 0 = sin reset): la entrada corre desde el
++// ciclo 0 hasta RST_CYCLE - 1, en RST_CYCLE va i_rst = 1 CON i_valid = 1 y la
++// muestra que tocaba (el reset manda y la descarta; asi el reset tiene que
++// borrar el contador de entrada del nucleo 1, que con un hueco se limpia solo)
++// y desde RST_CYCLE + 1 la entrada entera otra vez, desde la bobina 0. El chequeo de
++// tiempos cuenta solo lo que sale despues del reset (primer o_valid en
++// RST_CYCLE + 1 + latencia); lo de antes queda en los vectores y el vm lo
++// compara igual.
++//
+ // Semantica de muestreo (igual que los otros tb): por cada ciclo se fija la
+ // entrada, se avanza sim.cycle() y se muestrea. La linea c tiene la entrada
+ // aplicada en el ciclo c y la salida DESPUES del flanco c.
+@@ -35,6 +44,10 @@
+ 
+ namespace fs = std::filesystem;
+ 
++#ifndef FFT2D_RST_CYCLE
++#define FFT2D_RST_CYCLE 0
++#endif
++
+ namespace fft2d_tb {
+ 
+ using fft2d::in_t;
+@@ -84,7 +97,12 @@ void run_tb(const tb_args& args)
+     const int  n_coils = FFT2D_N_COILS;
+     const long t       = p.frame();
+     const long n_in    = t * n_coils;
+-    const long n_cycles = args.n_cycles > 0 ? args.n_cycles : p.latency() + n_in + 8;
++    const long rst_at   = FFT2D_RST_CYCLE;              // 0: sin reset
++    const long t0       = rst_at > 0 ? rst_at + 1 : 0;  // arranque de la corrida que se chequea
++    const long n_cycles = args.n_cycles > 0 ? args.n_cycles : t0 + p.latency() + n_in + 8;
++    if (rst_at < 0) {
++        throw std::runtime_error("RST_CYCLE tiene que ser >= 0");
++    }
+ 
+     const fft2d_stimulus::KSpace ks = fft2d_stimulus::generate(p, n_coils);
+ 
+@@ -97,6 +115,7 @@ void run_tb(const tb_args& args)
+ 
+     rtl::VectorTraceFiles vectors(args.case_dir);
+ 
++    vectors.add_in_port("i_rst",   dut.i_rst);
+     vectors.add_in_port("i_valid", dut.i_valid);
+     vectors.add_in_port("i_re",    dut.i_re);
+     vectors.add_in_port("i_im",    dut.i_im);
+@@ -113,14 +132,17 @@ void run_tb(const tb_args& args)
+ 
+     std::cout << "[fft2d_tb] stimulus: " << fft2d_stimulus::type_name()
+               << "  N1=" << p.n1() << " N2=" << p.n2() << " coils=" << n_coils
+-              << " n_cycles=" << n_cycles << "\n";
++              << " n_cycles=" << n_cycles << " rst_cycle=" << rst_at << "\n";
+ 
+     long first_valid = -1, last_valid = -1, n_valid = 0, n_last = 0, n_err = 0;
+ 
++    long n_valid_pre = 0;
+     for (long c = 0; c < n_cycles; ++c) {
+-        if (c < n_in) {
+-            const long l = c / t;
+-            const long i = c % t;
++        const bool rst = (rst_at > 0 && c == rst_at);
++        const long k   = rst ? rst_at % n_in : (c < t0 ? c : c - t0);   // muestra de la entrada
++        if (k < n_in) {
++            const long l = k / t;
++            const long i = k % t;
+             dut.i_valid = fft2d::bit_t(true);
+             dut.i_re    = ks[l][2 * i];
+             dut.i_im    = ks[l][2 * i + 1];
+@@ -130,16 +152,21 @@ void run_tb(const tb_args& args)
+             dut.i_re    = in_t(0);
+             dut.i_im    = in_t(0);
+         }
++        dut.i_rst = fft2d::bit_t(rst);
+ 
+         sim.cycle();
+         vectors.sample(sim);
+ 
+-        if (dut.o_valid.value().to_bool()) {
++        const bool after = (c >= t0);
++        if (dut.o_valid.value().to_bool() && !after) {
++            ++n_valid_pre;
++        }
++        if (dut.o_valid.value().to_bool() && after) {
+             if (first_valid < 0) first_valid = c;
+             last_valid = c;
+             ++n_valid;
+         }
+-        if (dut.o_last.value().to_bool()) ++n_last;
++        if (after && dut.o_last.value().to_bool()) ++n_last;
+         if (dut.o_err.value().to_bool()) ++n_err;
+     }
+ 
+@@ -148,13 +175,13 @@ void run_tb(const tb_args& args)
+      * las muestras, la primera en la latencia de la formula y un o_last por
+      * bobina. Con N_CYCLES fijo puede ser a proposito mas corto: solo avisa.
+      */
+-    const bool timing_ok = (n_valid == n_in) && (n_last == n_coils) && (first_valid == p.latency()) &&
++    const bool timing_ok = (n_valid == n_in) && (n_last == n_coils) && (first_valid == t0 + p.latency()) &&
+                            (n_err == 0);
+     if (!timing_ok) {
+         const std::string msg = "salida incompleta o fuera de tiempo: " + std::to_string(n_valid) + " de " +
+                                 std::to_string(n_in) + " muestras, " + std::to_string(n_last) +
+                                 " o_last, primer o_valid en " + std::to_string(first_valid) +
+-                                " (formula " + std::to_string(p.latency()) + "), " +
++                                " (formula " + std::to_string(t0 + p.latency()) + "), " +
+                                 std::to_string(n_err) + " ciclos con o_err";
+         if (args.n_cycles == 0) {
+             throw std::runtime_error(msg);
+@@ -186,6 +213,7 @@ void run_tb(const tb_args& args)
+     report_file << "NB_IN/NBF_IN: " << fft1d_r22sdf::NB_IN << " / " << fft1d_r22sdf::NBF_IN << "\n";
+     report_file << "NB_OUT/NBF_OUT: " << fft1d_r22sdf::NB_OUT << " / " << fft1d_r22sdf::NBF_OUT << "\n";
+     report_file << "N_COILS     : " << n_coils << "\n";
++    report_file << "RST_CYCLE   : " << rst_at << (rst_at > 0 ? " (la corrida chequeada arranca en el ciclo siguiente)" : " (sin reset)") << "\n";
+     report_file << "T = N1*N2   : " << t << "\n";
+     report_file << "CT RD_LAT/K0: " << corner_turn::RD_LAT << " / " << corner_turn::K0
+                 << "  (periodo del generador " << corner_turn::PERIOD << " bobinas)\n";
+@@ -197,7 +225,8 @@ void run_tb(const tb_args& args)
+ 
+     report_file << "results\n";
+     report_file << "-------\n";
+-    report_file << "first_valid : " << first_valid << "\n";
++    report_file << "first_valid : " << first_valid << " (esperado " << t0 + p.latency() << ")\n";
++    report_file << "valid antes del reset: " << n_valid_pre << "\n";
+     report_file << "last_valid  : " << last_valid << "\n";
+     report_file << "n_valid     : " << n_valid << " (esperadas " << n_in << ")\n";
+     report_file << "o_last      : " << n_last << " (esperados " << n_coils << ")\n";
+diff --git a/modules/fft2d/testbench/fft2d_tb.sv b/modules/fft2d/testbench/fft2d_tb.sv
+index 7591078..c4c2cb5 100644
+--- a/modules/fft2d/testbench/fft2d_tb.sv
++++ b/modules/fft2d/testbench/fft2d_tb.sv
+@@ -1,13 +1,329 @@
+ `timescale 1ns/1ps
+ `default_nettype none
+ 
++/*
++ * Parametros del caso, por define desde el JSON (FFT2D_<CLAVE>). Mismos
++ * defaults que el RTL y el modelo (fft2d.hpp): 1024 x 512, 20/18/16, 801 / 384,
++ * INVERSE = 1, CMUL_PIPE = 1, ROUND_CONV = 1, RD_LAT = 8, K0 = 0. Las mascaras
++ * van en DECIMAL en el JSON (el mismo literal vale en C++ y en Verilog).
++ */
++`ifndef FFT2D_N1
++`define FFT2D_N1 1024
++`endif
++`ifndef FFT2D_N2
++`define FFT2D_N2 512
++`endif
++`ifndef FFT2D_NB
++`define FFT2D_NB 20
++`endif
++`ifndef FFT2D_NBF
++`define FFT2D_NBF (`FFT2D_NB - 1)
++`endif
++`ifndef FFT2D_NB_TW
++`define FFT2D_NB_TW 18
++`endif
++`ifndef FFT2D_NBF_TW
++`define FFT2D_NBF_TW (`FFT2D_NB_TW - (`FFT2D_NB - `FFT2D_NBF))
++`endif
++`ifndef FFT2D_NB_IN
++`define FFT2D_NB_IN 16
++`endif
++`ifndef FFT2D_NBF_IN
++`define FFT2D_NBF_IN (`FFT2D_NB_IN - (`FFT2D_NB - `FFT2D_NBF))
++`endif
++`ifndef FFT2D_NB_OUT
++`define FFT2D_NB_OUT 16
++`endif
++`ifndef FFT2D_NBF_OUT
++`define FFT2D_NBF_OUT (`FFT2D_NB_OUT - (`FFT2D_NB - `FFT2D_NBF))
++`endif
++`ifndef FFT2D_SCALE_MASK1
++`define FFT2D_SCALE_MASK1 801
++`endif
++`ifndef FFT2D_SCALE_MASK2
++`define FFT2D_SCALE_MASK2 384
++`endif
++// Sin comillas: STRINGIFY las agrega. run_xsim.tcl los pasa absolutos.
++`ifndef FFT2D_TW_DIR1
++`define FFT2D_TW_DIR1 ../fft1d_r22sdf/rtl/twiddles/n1024_tw18
++`endif
++`ifndef FFT2D_TW_DIR2
++`define FFT2D_TW_DIR2 ../fft1d_r22sdf/rtl/twiddles/n512_tw18
++`endif
++`ifndef FFT2D_CMUL_PIPE
++`define FFT2D_CMUL_PIPE 1
++`endif
++`ifndef FFT2D_INVERSE
++`define FFT2D_INVERSE 1
++`endif
++`ifndef FFT2D_ROUND_CONV
++`define FFT2D_ROUND_CONV 1
++`endif
++`ifndef FFT2D_CT_RD_LAT
++`define FFT2D_CT_RD_LAT 8
++`endif
++`ifndef FFT2D_CT_K0
++`define FFT2D_CT_K0 0
++`endif
++`ifndef FFT2D_CT_MEM_IMPL
++`define FFT2D_CT_MEM_IMPL 0
++`endif
++`ifndef FFT2D_CT_CASCADE_HEIGHT
++`define FFT2D_CT_CASCADE_HEIGHT 16
++`endif
++
++`define STRINGIFY(x) `"x`"
++
++// -----------------------------------------------------------------------------
++// fft2d_tb -- testbench del vm para la fft2d.
++//
++// Reinyecta en el RTL los estimulos que escribio fft2d_tb.cpp (etapa sim) y
++// vuelca actual/out_ports/*.dat, que run_regression_vm compara linea a linea
++// contra expected/ (todas las lineas, tambien los ciclos sin o_valid):
++//
++//   <CASE_DIR>/simulation/vectors/stimuli/in_ports/{i_rst,i_valid,i_re,i_im}.dat
++//   <CASE_DIR>/simulation/vectors/actual/out_ports/{o_valid,o_last,o_re,o_im,o_err}.dat
++//   <CASE_DIR>/simulation/vectors/actual/out_ports/{ct_w_cnt,ct_r_cnt,out_count}.o.dat
++//   <CASE_DIR>/simulation/vectors/actual/out_ports.csv   (inspeccion)
++//
++// Los tres contadores son la plomeria: la muestra que escribe el corner_turn
++// (r_w_cnt), la posicion que lee (r_r_cnt) y el contador de o_last.
++//
++// N_CYCLES (plusarg; run_regression_vm le pasa el del JSON):
++//   0   automatico: corre hasta que se acaba i_valid.dat (la cantidad de ciclos
++//       que eligio el tb de C++); al final chequea que los otros .dat de entrada
++//       tambien se hayan terminado.
++//   n   corre n ciclos; si algun .dat tiene menos lineas, $fatal.
++//
++// Arranque: como el tb de fft1d_r22sdf, un flanco con i_rst = 1 antes del lazo
++// (los nucleos tienen registros sin valor inicial); despues del flanco el RTL
++// esta en el estado de init() del modelo. El i_rst de los .dat (casos con
++// reset a mitad de camino) se aplica como cualquier otra entrada.
++//
++// Semantica de muestreo (la de los otros tb del vm y la de VectorTraceFiles):
++// en el ciclo c la entrada se pone antes del flanco (en el negedge) y la salida
++// se lee 1 ns despues del flanco: la linea c tiene la entrada del ciclo c y la
++// salida despues del flanco c.
++// -----------------------------------------------------------------------------
+ module fft2d_tb;
+ 
++    localparam int N1      = `FFT2D_N1;
++    localparam int N2      = `FFT2D_N2;
++    localparam int NB      = `FFT2D_NB;
++    localparam int NBF     = `FFT2D_NBF;
++    localparam int NB_TW   = `FFT2D_NB_TW;
++    localparam int NBF_TW  = `FFT2D_NBF_TW;
++    localparam int NB_IN   = `FFT2D_NB_IN;
++    localparam int NBF_IN  = `FFT2D_NBF_IN;
++    localparam int NB_OUT  = `FFT2D_NB_OUT;
++    localparam int NBF_OUT = `FFT2D_NBF_OUT;
++
++    localparam logic [31:0] SCALE_MASK1 = `FFT2D_SCALE_MASK1;
++    localparam logic [31:0] SCALE_MASK2 = `FFT2D_SCALE_MASK2;
++    localparam bit          CMUL_PIPE   = `FFT2D_CMUL_PIPE;
++    localparam bit          INVERSE     = `FFT2D_INVERSE;
++    localparam bit          ROUND_CONV  = `FFT2D_ROUND_CONV;
++    localparam int          CT_RD_LAT   = `FFT2D_CT_RD_LAT;
++    localparam int          CT_K0       = `FFT2D_CT_K0;
++    localparam int          CT_MEM_IMPL = `FFT2D_CT_MEM_IMPL;
++    localparam int          CT_CASCADE_HEIGHT = `FFT2D_CT_CASCADE_HEIGHT;
++
++    localparam string TW_DIR1 = `STRINGIFY(`FFT2D_TW_DIR1);
++    localparam string TW_DIR2 = `STRINGIFY(`FFT2D_TW_DIR2);
++
++    logic                     i_clock = 1'b0;
++    logic                     i_rst   = 1'b0;
++    logic                     i_valid = 1'b0;
++    logic signed [NB_IN-1:0]  i_re    = '0;
++    logic signed [NB_IN-1:0]  i_im    = '0;
++    wire                      o_valid;
++    wire                      o_last;
++    wire                      o_err;
++    wire  [2*NB_OUT-1:0]      o_cplx_sample;
++    wire  signed [NB_OUT-1:0] o_re = $signed(o_cplx_sample[0      +: NB_OUT]);
++    wire  signed [NB_OUT-1:0] o_im = $signed(o_cplx_sample[NB_OUT +: NB_OUT]);
++
++    // ------------------------------------------------------------------- DUT
++    fft2d #(
++        .N1           (N1),
++        .N2           (N2),
++        .NB           (NB),
++        .NBF          (NBF),
++        .TW_DIR1      (TW_DIR1),
++        .TW_DIR2      (TW_DIR2),
++        .TW_FROM_FILE (1'b1),
++        .SCALE_MASK1  (SCALE_MASK1),
++        .SCALE_MASK2  (SCALE_MASK2),
++        .NB_TW        (NB_TW),
++        .NBF_TW       (NBF_TW),
++        .NB_IN        (NB_IN),
++        .NBF_IN       (NBF_IN),
++        .NB_OUT       (NB_OUT),
++        .NBF_OUT      (NBF_OUT),
++        .CMUL_PIPE    (CMUL_PIPE),
++        .INVERSE      (INVERSE),
++        .ROUND_CONV   (ROUND_CONV),
++        .CT_RD_LAT    (CT_RD_LAT),
++        .CT_K0        (CT_K0),
++        .CT_MEM_IMPL  (CT_MEM_IMPL),
++        .CT_CASCADE_HEIGHT (CT_CASCADE_HEIGHT)
++    ) u_dut (
++        .i_clock       (i_clock),
++        .i_rst         (i_rst),
++        .i_valid       (i_valid),
++        .i_cplx_sample ({i_im, i_re}),
++        .o_valid       (o_valid),
++        .o_last        (o_last),
++        .o_err         (o_err),
++        .o_cplx_sample (o_cplx_sample)
++    );
++
++    // -------------------------------------------------------------- clock
++    always #5 i_clock = ~i_clock;
++
++    string  case_dir;
++    int     n_cycles;
++    string  in_dir, act_dir, act_out_dir, act_csv_path, waves_path;
++
++    int     fd__i_rst, fd__i_valid, fd__i_re, fd__i_im;
++    int     fd__o_valid, fd__o_last, fd__o_re, fd__o_im, fd__o_err;
++    int     fd__ct_w_cnt, fd__ct_r_cnt, fd__out_count, fd__csv;
++    longint s__i_rst, s__i_valid, s__i_re, s__i_im;
++    int     rc, cycle;
++    longint n_out_valid, n_last, n_err;
++
+     initial begin
+-        $display("[fft2d_tb] Implement SystemVerilog testbench.");
++        if (!$value$plusargs("CASE_DIR=%s", case_dir))
++            $fatal(1, "[fft2d_tb] falta plusarg: +CASE_DIR=<path>");
++        if (!$value$plusargs("N_CYCLES=%d", n_cycles))
++            $fatal(1, "[fft2d_tb] falta plusarg: +N_CYCLES=<value>");
++        if (n_cycles < 0)
++            $fatal(1, "[fft2d_tb] N_CYCLES invalido=%0d", n_cycles);
++
++        in_dir       = {case_dir, "/simulation/vectors/stimuli/in_ports"};
++        act_dir      = {case_dir, "/simulation/vectors/actual"};
++        act_out_dir  = {act_dir,  "/out_ports"};
++        act_csv_path = {act_dir,  "/out_ports.csv"};
++
++        if ($test$plusargs("WAVES")) begin
++            waves_path = {case_dir, "/simulation/waves.vcd"};
++            $dumpfile(waves_path);
++            $dumpvars(0, fft2d_tb);
++            $display("[fft2d_tb] waves: %s", waves_path);
++        end
++
++        fd__i_rst   = $fopen({in_dir, "/i_rst.dat"},   "r");
++        fd__i_valid = $fopen({in_dir, "/i_valid.dat"}, "r");
++        fd__i_re    = $fopen({in_dir, "/i_re.dat"},    "r");
++        fd__i_im    = $fopen({in_dir, "/i_im.dat"},    "r");
++        if (fd__i_rst == 0 || fd__i_valid == 0 || fd__i_re == 0 || fd__i_im == 0)
++            $fatal(1, "[fft2d_tb] no pude abrir algun .dat de estimulo en %s", in_dir);
++
++        fd__o_valid   = $fopen({act_out_dir, "/o_valid.dat"},     "w");
++        fd__o_last    = $fopen({act_out_dir, "/o_last.dat"},      "w");
++        fd__o_re      = $fopen({act_out_dir, "/o_re.dat"},        "w");
++        fd__o_im      = $fopen({act_out_dir, "/o_im.dat"},        "w");
++        fd__o_err     = $fopen({act_out_dir, "/o_err.dat"},       "w");
++        fd__ct_w_cnt  = $fopen({act_out_dir, "/ct_w_cnt.o.dat"},  "w");
++        fd__ct_r_cnt  = $fopen({act_out_dir, "/ct_r_cnt.o.dat"},  "w");
++        fd__out_count = $fopen({act_out_dir, "/out_count.o.dat"}, "w");
++        fd__csv       = $fopen(act_csv_path, "w");
++        if (fd__o_valid == 0 || fd__o_last == 0 || fd__o_re == 0 || fd__o_im == 0 || fd__o_err == 0 ||
++            fd__ct_w_cnt == 0 || fd__ct_r_cnt == 0 || fd__out_count == 0 || fd__csv == 0)
++            $fatal(1, "[fft2d_tb] no pude abrir salidas en %s", act_out_dir);
++
++        $display("[fft2d_tb] CASE_DIR = %s", case_dir);
++        $display("[fft2d_tb] N_CYCLES = %0d%s", n_cycles, (n_cycles == 0) ? " (automatico: hasta el fin de i_valid.dat)" : "");
++        $display("[fft2d_tb] N1 = %0d  N2 = %0d  NB = %0d/%0d  TW = %0d/%0d  IN = %0d/%0d  OUT = %0d/%0d",
++                 N1, N2, NB, NBF, NB_TW, NBF_TW, NB_IN, NBF_IN, NB_OUT, NBF_OUT);
++        $display("[fft2d_tb] SCALE_MASK1 = %0d  SCALE_MASK2 = %0d  CMUL_PIPE = %0d  INVERSE = %0d  ROUND_CONV = %0d",
++                 SCALE_MASK1, SCALE_MASK2, CMUL_PIPE, INVERSE, ROUND_CONV);
++        $display("[fft2d_tb] CT: RD_LAT = %0d  K0 = %0d  MEM_IMPL = %0d  CASCADE_HEIGHT = %0d",
++                 CT_RD_LAT, CT_K0, CT_MEM_IMPL, CT_CASCADE_HEIGHT);
++        $display("[fft2d_tb] TW_DIR1 = %s", TW_DIR1);
++        $display("[fft2d_tb] TW_DIR2 = %s", TW_DIR2);
++
++        $fwrite(fd__csv, "cycle,o_valid,o_last,o_err,o_re,o_im,ct_w_cnt,ct_r_cnt,out_count\n");
++
++        // ------------------------------------- reset de arranque (= init())
++        i_rst = 1'b1;
++        @(posedge i_clock);
++        @(negedge i_clock);
++        i_rst = 1'b0;
++
++        // --------------------------------------------------- lazo por ciclo
++        cycle       = 0;
++        n_out_valid = 0;
++        n_last      = 0;
++        n_err       = 0;
++        while (n_cycles == 0 || cycle < n_cycles) begin
++            rc = $fscanf(fd__i_valid, "%d", s__i_valid);
++            if (rc != 1) begin
++                if (n_cycles == 0)
++                    break;          // fin de los estimulos: modo automatico
++                $fatal(1, "[fft2d_tb] i_valid: faltan muestras en cycle=%0d", cycle);
++            end
++            if ($fscanf(fd__i_rst, "%d", s__i_rst) != 1)
++                $fatal(1, "[fft2d_tb] i_rst: faltan muestras en cycle=%0d", cycle);
++            if ($fscanf(fd__i_re, "%d", s__i_re) != 1)
++                $fatal(1, "[fft2d_tb] i_re: faltan muestras en cycle=%0d", cycle);
++            if ($fscanf(fd__i_im, "%d", s__i_im) != 1)
++                $fatal(1, "[fft2d_tb] i_im: faltan muestras en cycle=%0d", cycle);
++
++            if (s__i_valid != 0 && s__i_valid != 1)
++                $fatal(1, "[fft2d_tb] i_valid = %0d en cycle=%0d", s__i_valid, cycle);
++            if (s__i_rst != 0 && s__i_rst != 1)
++                $fatal(1, "[fft2d_tb] i_rst = %0d en cycle=%0d", s__i_rst, cycle);
++
++            if (cycle != 0)
++                @(negedge i_clock);
++
++            i_rst   = s__i_rst[0];
++            i_valid = s__i_valid[0];
++            i_re    = s__i_re[NB_IN-1:0];
++            i_im    = s__i_im[NB_IN-1:0];
++
++            @(posedge i_clock);
++            #1;
++
++            n_out_valid += longint'(o_valid);
++            n_last      += longint'(o_last);
++            n_err       += longint'(o_err);
++
++            $fwrite(fd__o_valid,   "%0d\n", o_valid);
++            $fwrite(fd__o_last,    "%0d\n", o_last);
++            $fwrite(fd__o_re,      "%0d\n", o_re);
++            $fwrite(fd__o_im,      "%0d\n", o_im);
++            $fwrite(fd__o_err,     "%0d\n", o_err);
++            $fwrite(fd__ct_w_cnt,  "%0d\n", u_dut.u_ct.r_w_cnt);
++            $fwrite(fd__ct_r_cnt,  "%0d\n", u_dut.u_ct.r_r_cnt);
++            $fwrite(fd__out_count, "%0d\n", u_dut.r_out_count);
++            $fwrite(fd__csv, "%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d\n", cycle + 1, o_valid, o_last, o_err,
++                    o_re, o_im, u_dut.u_ct.r_w_cnt, u_dut.u_ct.r_r_cnt, u_dut.r_out_count);
++
++            cycle++;
++        end
++
++        // En automatico, los .dat de entrada tienen que terminar juntos.
++        if (n_cycles == 0) begin
++            if ($fscanf(fd__i_rst, "%d", s__i_rst) == 1 || $fscanf(fd__i_re, "%d", s__i_re) == 1 ||
++                $fscanf(fd__i_im, "%d", s__i_im) == 1)
++                $fatal(1, "[fft2d_tb] algun .dat de entrada tiene mas lineas que i_valid.dat (%0d)", cycle);
++            if (cycle == 0)
++                $fatal(1, "[fft2d_tb] i_valid.dat vacio en %s", in_dir);
++        end
++
++        $fclose(fd__i_rst);    $fclose(fd__i_valid);  $fclose(fd__i_re);   $fclose(fd__i_im);
++        $fclose(fd__o_valid);  $fclose(fd__o_last);   $fclose(fd__o_re);   $fclose(fd__o_im);
++        $fclose(fd__o_err);    $fclose(fd__ct_w_cnt); $fclose(fd__ct_r_cnt);
++        $fclose(fd__out_count); $fclose(fd__csv);
++
++        // Informativo: la comparacion es la del vm, linea por linea.
++        $display("[fft2d_tb] ciclos = %0d, salidas validas = %0d, o_last = %0d, ciclos con o_err = %0d",
++                 cycle, n_out_valid, n_last, n_err);
++        $display("[fft2d_tb] simulacion completa");
+         $finish;
+     end
+ 
+ endmodule
+-
+ `default_nettype wire
+diff --git a/modules/fft2d/testbench/fft2d_tb_regression.json b/modules/fft2d/testbench/fft2d_tb_regression.json
+index f402818..5915b4b 100644
+--- a/modules/fft2d/testbench/fft2d_tb_regression.json
++++ b/modules/fft2d/testbench/fft2d_tb_regression.json
+@@ -254,6 +254,34 @@
+       "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n16_tw18",
+       "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n64_tw18",
+       "CT_RD_LAT": 16, "CT_K0": 5, "N_COILS": 7
++    },
++    {
++      "name": "n64x32_rst_out",
++      "N1": 64, "N2": 32, "SCALE_MASK1": 63, "SCALE_MASK2": 31,
++      "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n64_tw18",
++      "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n32_tw18",
++      "RST_CYCLE": 5157
++    },
++    {
++      "name": "n64x32_rst_trig",
++      "N1": 64, "N2": 32, "SCALE_MASK1": 63, "SCALE_MASK2": 31,
++      "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n64_tw18",
++      "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n32_tw18",
++      "RST_CYCLE": 2059
++    },
++    {
++      "name": "n32x8_ct_wrap_rst",
++      "N1": 32, "N2": 8, "SCALE_MASK1": 31, "SCALE_MASK2": 7,
++      "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n32_tw18",
++      "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n8_tw18",
++      "N_COILS": 10, "RST_CYCLE": 1700
++    },
++    {
++      "name": "n1024x512_noise",
++      "TW_DIR1": "../fft1d_r22sdf/rtl/twiddles/n1024_tw18",
++      "TW_DIR2": "../fft1d_r22sdf/rtl/twiddles/n512_tw18",
++      "N_COILS": 2,
++      "gtest": {"modes": []}
+     }
+   ]
+ }
+diff --git a/scripts/python/run_plot_fft2d.py b/scripts/python/run_plot_fft2d.py
+index 0418848..7789486 100644
+--- a/scripts/python/run_plot_fft2d.py
++++ b/scripts/python/run_plot_fft2d.py
+@@ -99,12 +99,14 @@ def load_dat_raw(path: Path) -> np.ndarray:
+     return np.loadtxt(path, dtype=np.int64, ndmin=1)
+ 
+ 
+-def load_valid(d: Path, prefix: str, nbf: int):
++def load_valid(d: Path, prefix: str, nbf: int, start: int = 0):
++    """Muestras validas desde el ciclo start (con RST_CYCLE, la corrida de despues del reset)."""
+     v = load_dat_raw(d / f"{prefix}_valid.dat").astype(bool)
+     re = load_dat_raw(d / f"{prefix}_re.dat")
+     im = load_dat_raw(d / f"{prefix}_im.dat")
+     n = min(len(v), len(re), len(im))
+-    v, re, im = v[:n], re[:n], im[:n]
++    v, re, im = v[:n].copy(), re[:n], im[:n]
++    v[:start] = False
+     return re[v], im[v], (re[v] + 1j * im[v]) / float(2 ** nbf)
+ 
+ 
+@@ -431,8 +433,12 @@ def from_case(module_dir, case_dir, name, params, src, coil, all_coils):
+             print(f"  [SKIP] {name} ({src}): no existe {d}")
+             return False
+ 
+-    qr, qi, k = load_valid(in_dir, "i", cfg["nbf_in"])
+-    _, _, a = load_valid(out_dir, "o", cfg["nbf_out"])
++    # RST_CYCLE > 0: i_rst en ese ciclo y la entrada entera otra vez desde el siguiente
++    # (fft2d_tb.cpp); lo de antes del reset no se plotea.
++    rst = as_int(params.get("RST_CYCLE"), 0)
++    t0 = rst + 1 if rst > 0 else 0
++    qr, qi, k = load_valid(in_dir, "i", cfg["nbf_in"], t0)
++    _, _, a = load_valid(out_dir, "o", cfg["nbf_out"], t0)
+     t = cfg["n1"] * cfg["n2"]
+     L = min(len(k), len(a)) // t
+     if L == 0:
+@@ -441,7 +447,7 @@ def from_case(module_dir, case_dir, name, params, src, coil, all_coils):
+     if len(a) != len(k):
+         print(f"  [WARN] {name} ({src}): {len(k)} muestras de entrada y {len(a)} de salida")
+     last_path = out_dir / "o_last.dat"
+-    n_last = int(load_dat_raw(last_path).sum()) if last_path.is_file() else -1
++    n_last = int(load_dat_raw(last_path)[t0:].sum()) if last_path.is_file() else -1
+ 
+     k_all = k[:L * t].reshape(L, cfg["n2"], cfg["n1"])
+     a_hw = a[:L * t].reshape(L, cfg["n1"], cfg["n2"])
+diff --git a/scripts/python/run_regression_impl.py b/scripts/python/run_regression_impl.py
+index 0db24d5..d5f5d9d 100644
+--- a/scripts/python/run_regression_impl.py
++++ b/scripts/python/run_regression_impl.py
+@@ -74,6 +74,7 @@ LIMIT_KEYS = {
+     "MAX_LUT",
+     "MAX_FF",
+     "MAX_DSP",
++    "MIN_DSP",
+     "MAX_BRAM",
+     "MIN_URAM",
+     "MAX_URAM",
+@@ -358,6 +359,14 @@ def evaluate_impl_result(metrics: dict[str, Any], limits: dict[str, Any]) -> tup
+     if max_dsp is not None and dsp is not None and dsp > max_dsp:
+         messages.append(f"DSP {dsp} > MAX_DSP {max_dsp}")
+ 
++    # MIN_DSP: menos DSP de los esperados suele ser una ROM de twiddles que no cargo
++    # (Vivado la propaga como constante y se lleva el multiplicador).
++    min_dsp = as_int(limits.get("MIN_DSP"))
++    if min_dsp is not None and dsp is None:
++        messages.append("missing DSP")
++    if min_dsp is not None and dsp is not None and dsp < min_dsp:
++        messages.append(f"DSP {dsp} < MIN_DSP {min_dsp}")
++
+     if max_bram is not None and bram is not None and bram > max_bram:
+         messages.append(f"BRAM {bram} > MAX_BRAM {max_bram}")
+ 
+diff --git a/scripts/python/run_regression_synth.py b/scripts/python/run_regression_synth.py
+index e8a23fa..4d7e359 100644
+--- a/scripts/python/run_regression_synth.py
++++ b/scripts/python/run_regression_synth.py
+@@ -73,6 +73,7 @@ LIMIT_KEYS = {
+     "MAX_LUT",
+     "MAX_FF",
+     "MAX_DSP",
++    "MIN_DSP",
+     "MAX_BRAM",
+     "MIN_URAM",
+     "MAX_URAM",
+@@ -379,6 +380,14 @@ def evaluate_synth_result(metrics: dict[str, Any], limits: dict[str, Any]) -> tu
+     if max_dsp is not None and dsp is not None and dsp > max_dsp:
+         messages.append(f"DSP {dsp} > MAX_DSP {max_dsp}")
+ 
++    # MIN_DSP: menos DSP de los esperados suele ser una ROM de twiddles que no cargo
++    # (Vivado la propaga como constante y se lleva el multiplicador).
++    min_dsp = as_int(limits.get("MIN_DSP"))
++    if min_dsp is not None and dsp is None:
++        messages.append("missing DSP")
++    if min_dsp is not None and dsp is not None and dsp < min_dsp:
++        messages.append(f"DSP {dsp} < MIN_DSP {min_dsp}")
++
+     if max_bram is not None and bram is not None and bram > max_bram:
+         messages.append(f"BRAM {bram} > MAX_BRAM {max_bram}")
+ 
+diff --git a/scripts/tcl/run_xsim.tcl b/scripts/tcl/run_xsim.tcl
+index 9f48400..417e378 100644
+--- a/scripts/tcl/run_xsim.tcl
++++ b/scripts/tcl/run_xsim.tcl
+@@ -98,7 +98,8 @@ foreach arg [lrange $argv 2 end] {
+         # Los paths del JSON son relativos al directorio del módulo.
+         # XSIM se ejecuta desde build/<case>/simulation/xsim, por lo que
+         # deben convertirse a absolutos antes de pasarlos como defines.
+-        if {[string match "*_TW_DIR" $key] && [file pathtype $value] ne "absolute"} {
++        # Claves <MOD>_TW_DIR y, en la fft2d, <MOD>_TW_DIR1 / _TW_DIR2.
++        if {[regexp {_TW_DIR[0-9]*$} $key] && [file pathtype $value] ne "absolute"} {
+             set value [file normalize [file join $module_dir $value]]
+ 
+             # Dos convenciones de nombres: una ROM por nucleo (tw_re.mem, R2^2SDF)

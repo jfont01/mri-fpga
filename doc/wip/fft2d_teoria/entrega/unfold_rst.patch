@@ -1,0 +1,630 @@
+diff --git a/modules/unfold/cpp/unfold.hpp b/modules/unfold/cpp/unfold.hpp
+index b466302..541c268 100644
+--- a/modules/unfold/cpp/unfold.hpp
++++ b/modules/unfold/cpp/unfold.hpp
+@@ -45,8 +45,14 @@
+ //   4. salida        M[AF] = sat(round(P / 2^s)), o_err, P de depuracion
+ // Los datos de cada registro se cargan solo con su valid (clock enable): entre
+ // salidas validas o_m, o_err y el P de depuracion quedan quietos. El vm compara
+-// todos los ciclos, asi que el RTL tiene que hacer lo mismo. Sin reset: todo
+-// arranca en 0, como en la FFT y en cordic_mag.
++// todos los ciclos, asi que el RTL tiene que hacer lo mismo. Todo arranca en 0,
++// como en la FFT y en cordic_mag.
++//
++// i_rst (sincronico, activo alto; decision F9 de doc/diseno_fft2d.md): borra el
++// contador de bobinas y los cuatro valid; lo que estaba en vuelo se pierde y la
++// primera muestra valida despues abre una posicion nueva. Los registros de
++// datos no se resetean; la etapa 4 no carga en el ciclo del reset (CE = v3 &&
++// !i_rst), asi o_m y o_err no se mueven sin o_valid. Igual que rtl/unfold.v.
+ //
+ // LATENCY, con la convencion de la FFT (gtest LatencyMatchesFormula): si la
+ // muestra que cierra la posicion se pone antes del sim.cycle() numero c, o_valid
+@@ -187,6 +193,7 @@ public:
+     unfold_model() = default;
+ 
+     // --------------------------------------------------------------- puertos
++    rtl::InPort<bit_t>  i_rst;                        // sincronico, activo alto: contador y valid
+     rtl::InPort<bit_t>  i_valid;
+     rtl::InPort<bit_t>  i_last;                       // ultima bobina de la posicion
+     rtl::InPort<word_t> i_a_re;                       // NB_A bits con signo
+@@ -243,6 +250,7 @@ public:
+ 
+     void init() override
+     {
++        i_rst   = bit_t(false);
+         i_valid = bit_t(false);
+         i_last  = bit_t(false);
+         i_a_re  = word_t(0);
+@@ -352,9 +360,12 @@ public:
+             d3_r.i   = d2_r.o;
+         }
+ 
+-        // Etapa 4: redondeo de s = D - G bits y saturacion a NB_M bits.
+-        v4_r.i = v3_r.o;
+-        if (v3_r.o.to_bool()) {
++        // Etapa 4: redondeo de s = D - G bits y saturacion a NB_M bits. No carga
++        // en el ciclo del reset (o_m quieto sin o_valid).
++        const bool rst = i_rst.value().to_bool();
++        const bool ce4 = v3_r.o.to_bool() && !rst;
++        v4_r.i = bit_t(ce4);
++        if (ce4) {
+             const int s = static_cast<int>(d3_r.o) - G;
+             err4_r.i = err3_r.o;
+             for (int a = 0; a < AF; ++a) {
+@@ -366,6 +377,15 @@ public:
+             }
+         }
+ 
++        // Reset sincronico: el contador de bobinas y los valid (los datos que se
++        // cargaron arriba con su clock enable quedan, como en el RTL).
++        if (rst) {
++            cnt_r.i = 0;
++            v1_r.i  = bit_t(false);
++            v2_r.i  = bit_t(false);
++            v3_r.i  = bit_t(false);
++        }
++
+         ++cycle_;
+     }
+ 
+diff --git a/modules/unfold/implementation/unfold_wrapper_impl.v b/modules/unfold/implementation/unfold_wrapper_impl.v
+index ecdb9c1..fd525e7 100644
+--- a/modules/unfold/implementation/unfold_wrapper_impl.v
++++ b/modules/unfold/implementation/unfold_wrapper_impl.v
+@@ -54,14 +54,14 @@
+ //     registro de desplazamiento que carga NB_PIN bits por ciclo desde i_data.
+ //     Cada bit del registro es un FF que va al DUT (con fanout al siguiente: no
+ //     se puede absorber en el DSP ni en un SRL), igual que un registro de
+-//     entrada. i_valid, i_last e i_d se registran tal cual.
++//     entrada. i_rst, i_valid, i_last e i_d se registran tal cual.
+ //   * salida: o_m se registra entero (AF*2*NB_M FF) y despues se pliega con XOR
+ //     en NB_PIN bits, que se registran otra vez antes del pin. Cada bit de o_m
+ //     llega a algun pin, asi que Vivado no puede podar nada; el XOR es un nivel
+ //     de LUT entre registros, lejos del camino critico.
+ //
+-// Con los defaults: 1 + 2 + 6 + 16 entradas y 2 + 16 salidas = 43 pines. Los
+-// registros del arnes suman NB_DATA + 2 + NB_D + AF*2*NB_M + 2 + NB_PIN FF.
++// Con los defaults: 1 + 3 + 6 + 16 entradas y 2 + 16 salidas = 44 pines. Los
++// registros del arnes suman NB_DATA + 3 + NB_D + AF*2*NB_M + 2 + NB_PIN FF.
+ // -----------------------------------------------------------------------------
+ module unfold_wrapper_impl #(
+     parameter int L          = `UNFOLD_L,
+@@ -75,6 +75,7 @@ module unfold_wrapper_impl #(
+     parameter int NB_PIN     = 16                 // pines de datos de entrada y de salida
+ )(
+     input  wire               i_clock,
++    input  wire               i_rst,
+     input  wire               i_valid,
+     input  wire               i_last,
+     input  wire [NB_D-1:0]    i_d,
+@@ -90,12 +91,14 @@ module unfold_wrapper_impl #(
+     localparam int N_FOLD  = (NB_OM + NB_PIN - 1) / NB_PIN;    // tramos de NB_PIN bits
+ 
+     // -------------------------------------------------- registros de entrada
++    reg               r_rst   = 1'b1;
+     reg               r_valid = 1'b0;
+     reg               r_last  = 1'b0;
+     reg [NB_D-1:0]    r_d     = '0;
+     reg [NB_DATA-1:0] r_data  = '0;
+ 
+     always @(posedge i_clock) begin
++        r_rst   <= i_rst;
+         r_valid <= i_valid;
+         r_last  <= i_last;
+         r_d     <= i_d;
+@@ -118,6 +121,7 @@ module unfold_wrapper_impl #(
+         .NB_D       (NB_D)
+     ) u_dut (
+         .i_clock    (i_clock),
++        .i_rst      (r_rst),
+         .i_valid    (r_valid),
+         .i_last     (r_last),
+         .i_a        (r_data[0     +: NB_IA]),
+diff --git a/modules/unfold/rtl/unfold.v b/modules/unfold/rtl/unfold.v
+index 1bde10a..953569a 100644
+--- a/modules/unfold/rtl/unfold.v
++++ b/modules/unfold/rtl/unfold.v
+@@ -42,11 +42,21 @@
+ //   3. acumulador   P[AF] de NB_P bits                               CE: v2
+ //                   v3 = v2 && close; err y el corrimiento
+ //                   decodificado de d                                CE: v2 && close
+-//   4. salida       M[AF] = sat(round(P / 2^s)), o_err               CE: v3
++//   4. salida       M[AF] = sat(round(P / 2^s)), o_err               CE: v3 && !i_rst
+ //
+ // Entre salidas validas o_m y o_err quedan quietos (el vm compara todos los
+-// ciclos). Sin reset: todo arranca en 0 (valor inicial de los registros), como
+-// el modelo; los valid tambien, asi que el primer o_valid es de verdad.
++// ciclos). Todo arranca en 0 (valor inicial de los registros), como el modelo;
++// los valid tambien, asi que el primer o_valid es de verdad.
++//
++// RESET (i_rst, sincronico, activo alto; decision F9 de doc/diseno_fft2d.md):
++// borra el contador de bobinas r_l y los cuatro valid (7 FF con L = 8). Lo que
++// estaba en vuelo se pierde y la primera muestra valida despues del reset abre
++// una posicion nueva (l = 0, el acumulador carga). Los registros de datos no se
++// resetean (los A/B, M y P de los DSP quedan como estaban); la etapa 4 ademas
++// no carga en el ciclo del reset (CE = v3 && !i_rst), asi o_m y o_err no se
++// mueven en ningun ciclo sin o_valid, tampoco en el del reset. Sin reset, un
++// aborto a mitad de una posicion deja r_l corrido: la trama siguiente cierra mal
++// sus primeras posiciones y prende o_err aunque este sana.
+ //
+ // LATENCY, con la convencion de la FFT (gtest LatencyMatchesFormula): si la
+ // muestra que cierra la posicion se pone antes del flanco numero c, o_valid se
+@@ -120,6 +130,7 @@ module unfold #(
+   parameter int NB_D       = 6               // i_d, sin signo
+ )(
+   input  wire                    i_clock,
++  input  wire                    i_rst,      // sincronico, activo alto: r_l y los valid
+   input  wire                    i_valid,
+   input  wire                    i_last,     // ultima bobina de la posicion
+   input  wire [2*NB_A-1:0]       i_a,        // {im, re}
+@@ -215,15 +226,16 @@ module unfold #(
+   wire w_l_end = (r_l == NB_CNT'(L - 1));
+ 
+   always @(posedge i_clock) begin
+-    r_v1 <= i_valid;
++    r_v1 <= i_valid && !i_rst;
+     if (i_valid) begin
+       r_last1 <= i_last;
+       r_l1    <= r_l;
+       r_d1    <= i_d;
+       r_a1_re <= w_a_re;
+       r_a1_im <= w_a_im;
+-      r_l     <= (i_last || w_l_end) ? '0 : r_l + 1'b1;
+     end
++    if (i_rst)        r_l <= '0;
++    else if (i_valid) r_l <= (i_last || w_l_end) ? '0 : r_l + 1'b1;
+   end
+ 
+   // =========================================================================
+@@ -238,7 +250,7 @@ module unfold #(
+   wire w_l1_end = (r_l1 == NB_CNT'(L - 1));
+ 
+   always @(posedge i_clock) begin
+-    r_v2 <= r_v1;
++    r_v2 <= r_v1 && !i_rst;
+     if (r_v1) begin
+       r_first2 <= (r_l1 == '0);
+       r_close2 <= r_last1 | w_l1_end;
+@@ -270,7 +282,7 @@ module unfold #(
+   reg  [NB_X:0]     r_th3  = '0;
+ 
+   always @(posedge i_clock) begin
+-    r_v3 <= w_close;
++    r_v3 <= w_close && !i_rst;
+     if (w_close) begin
+       r_err3 <= r_err2;
+       r_t3   <= w_t2;
+@@ -296,14 +308,16 @@ module unfold #(
+   endgenerate
+ 
+   // =========================================================================
+-  // Etapa 4: M = sat_NB_M(round(P / 2^s)) (por carril, CE: v3) y o_err
++  // Etapa 4: M = sat_NB_M(round(P / 2^s)) (por carril, CE: v3 && !i_rst) y o_err
+   // =========================================================================
+   reg r_v4   = 1'b0;
+   reg r_err4 = 1'b0;
+ 
++  wire w_ce4 = r_v3 && !i_rst;    // sin cargar en el ciclo del reset: o_m quieto sin o_valid
++
+   always @(posedge i_clock) begin
+-    r_v4 <= r_v3;
+-    if (r_v3) begin
++    r_v4 <= w_ce4;
++    if (w_ce4) begin
+       r_err4 <= r_err3;
+     end
+   end
+@@ -395,7 +409,7 @@ module unfold #(
+       reg [NB_M-1:0] r_m_im4 = '0;
+ 
+       always @(posedge i_clock) begin
+-        if (r_v3) begin
++        if (w_ce4) begin
+           r_m_re4 <= f_p_to_m(r_p_re3, r_t3, w_mask_st, w_mask_fit);
+           r_m_im4 <= f_p_to_m(r_p_im3, r_t3, w_mask_st, w_mask_fit);
+         end
+diff --git a/modules/unfold/synthesis/unfold_wrapper_synth.v b/modules/unfold/synthesis/unfold_wrapper_synth.v
+index 677b456..62df321 100644
+--- a/modules/unfold/synthesis/unfold_wrapper_synth.v
++++ b/modules/unfold/synthesis/unfold_wrapper_synth.v
+@@ -54,14 +54,14 @@
+ //     registro de desplazamiento que carga NB_PIN bits por ciclo desde i_data.
+ //     Cada bit del registro es un FF que va al DUT (con fanout al siguiente: no
+ //     se puede absorber en el DSP ni en un SRL), igual que un registro de
+-//     entrada. i_valid, i_last e i_d se registran tal cual.
++//     entrada. i_rst, i_valid, i_last e i_d se registran tal cual.
+ //   * salida: o_m se registra entero (AF*2*NB_M FF) y despues se pliega con XOR
+ //     en NB_PIN bits, que se registran otra vez antes del pin. Cada bit de o_m
+ //     llega a algun pin, asi que Vivado no puede podar nada; el XOR es un nivel
+ //     de LUT entre registros, lejos del camino critico.
+ //
+-// Con los defaults: 1 + 2 + 6 + 16 entradas y 2 + 16 salidas = 43 pines. Los
+-// registros del arnes suman NB_DATA + 2 + NB_D + AF*2*NB_M + 2 + NB_PIN FF.
++// Con los defaults: 1 + 3 + 6 + 16 entradas y 2 + 16 salidas = 44 pines. Los
++// registros del arnes suman NB_DATA + 3 + NB_D + AF*2*NB_M + 2 + NB_PIN FF.
+ // -----------------------------------------------------------------------------
+ module unfold_wrapper_synth #(
+     parameter int L          = `UNFOLD_L,
+@@ -75,6 +75,7 @@ module unfold_wrapper_synth #(
+     parameter int NB_PIN     = 16                 // pines de datos de entrada y de salida
+ )(
+     input  wire               i_clock,
++    input  wire               i_rst,
+     input  wire               i_valid,
+     input  wire               i_last,
+     input  wire [NB_D-1:0]    i_d,
+@@ -90,12 +91,14 @@ module unfold_wrapper_synth #(
+     localparam int N_FOLD  = (NB_OM + NB_PIN - 1) / NB_PIN;    // tramos de NB_PIN bits
+ 
+     // -------------------------------------------------- registros de entrada
++    reg               r_rst   = 1'b1;
+     reg               r_valid = 1'b0;
+     reg               r_last  = 1'b0;
+     reg [NB_D-1:0]    r_d     = '0;
+     reg [NB_DATA-1:0] r_data  = '0;
+ 
+     always @(posedge i_clock) begin
++        r_rst   <= i_rst;
+         r_valid <= i_valid;
+         r_last  <= i_last;
+         r_d     <= i_d;
+@@ -118,6 +121,7 @@ module unfold_wrapper_synth #(
+         .NB_D       (NB_D)
+     ) u_dut (
+         .i_clock    (i_clock),
++        .i_rst      (r_rst),
+         .i_valid    (r_valid),
+         .i_last     (r_last),
+         .i_a        (r_data[0     +: NB_IA]),
+diff --git a/modules/unfold/testbench/unfold_gtest.cpp b/modules/unfold/testbench/unfold_gtest.cpp
+index 67ee099..929fec4 100644
+--- a/modules/unfold/testbench/unfold_gtest.cpp
++++ b/modules/unfold/testbench/unfold_gtest.cpp
+@@ -288,6 +288,122 @@ TEST(Unfold, OutputHoldsBetweenOutputs)
+     EXPECT_EQ(out_of_range, 0u) << "o_m fuera de NB_M = " << NB_M << " bits con signo";
+ }
+ 
++// Reset (decision F9). El estimulo del caso corre hasta el ciclo rst_at; ahi va
++// i_rst = 1 con i_valid = 1 (la muestra de ese ciclo, que el reset descarta) y
++// desde el ciclo siguiente el estimulo entero otra vez. Lo que sale despues del
++// reset (ciclos contados desde el ciclo siguiente, o_m, o_err) tiene que ser
++// identico a la corrida limpia, y en ninguna parte de la corrida (tampoco en el
++// ciclo del reset) o_m u o_err se mueven sin o_valid.
++void expect_reset_run(const SimRun& R, std::size_t rst_at)
++{
++    const std::size_t nc = R.sch.cycles.size();
++    const std::size_t t0 = rst_at + 1;
++
++    rtl::ClockDomain clk;
++    unfold_model dut;
++    rtl::Simulator sim(clk);
++    sim.add(dut);
++    sim.init();
++
++    std::vector<long> out_cycle;
++    std::vector<arr_t> om_re, om_im;
++    std::vector<bool> oerr;
++    arr_t pmr {}, pmi {};
++    bool perr = false;
++    std::size_t moved = 0;
++    std::string first_moved;
++    bool valid_after_rst = false;      // o_valid despues del flanco del reset: no puede
++    for (std::size_t c = 0; c < t0 + nc; ++c) {
++        const bool rst = (c == rst_at);
++        stim::Cycle in = c < t0 ? R.sch.cycles[std::min(c, nc - 1)] : R.sch.cycles[c - t0];
++        if (rst) in.valid = true;
++        stim::drive(dut, in);
++        dut.i_rst = bit_t(rst);
++        sim.cycle();
++
++        const bool v = dut.o_valid.value().to_bool();
++        arr_t mr {}, mi {};
++        for (int a = 0; a < AF; ++a) {
++            mr[static_cast<std::size_t>(a)] = dut.o_m_re[static_cast<std::size_t>(a)].value();
++            mi[static_cast<std::size_t>(a)] = dut.o_m_im[static_cast<std::size_t>(a)].value();
++        }
++        const bool e = dut.o_err.value().to_bool();
++        if (!v && (mr != pmr || mi != pmi || e != perr) && moved++ == 0) {
++            first_moved = "ciclo " + std::to_string(c);
++        }
++        pmr = mr;
++        pmi = mi;
++        perr = e;
++        if (c == rst_at) valid_after_rst = v;
++        if (v && c >= t0) {
++            out_cycle.push_back(static_cast<long>(c - t0));
++            om_re.push_back(mr);
++            om_im.push_back(mi);
++            oerr.push_back(e);
++        }
++    }
++
++    const std::string at = "reset en el ciclo " + std::to_string(rst_at);
++    EXPECT_EQ(moved, 0u) << "o_m u o_err se movieron sin o_valid en el " << first_moved << ", " << at;
++    EXPECT_FALSE(valid_after_rst) << "salio una posicion en el ciclo del reset (estaba en la etapa 3), " << at;
++    ASSERT_EQ(out_cycle.size(), R.out_cycle.size()) << at;
++    EXPECT_TRUE(out_cycle == R.out_cycle) << "salidas en otros ciclos, " << at;
++    std::size_t bad = 0;
++    for (std::size_t k = 0; k < out_cycle.size(); ++k) {
++        const std::size_t c = static_cast<std::size_t>(R.out_cycle[k]);
++        bad += (om_re[k] != R.m_re[c] || om_im[k] != R.m_im[c] || oerr[k] != R.o_err[c]) ? 1 : 0;
++    }
++    EXPECT_EQ(bad, 0u) << "o_m u o_err distintos de la corrida limpia, " << at;
++}
++
++// A mitad de una posicion: tres puntos (1/4, 1/2 y 3/4 del estimulo), corridos
++// hasta un ciclo con muestra valida que no es la primera de su posicion (con
++// L > 1): el contador de bobinas esta en l >= 1 y el reset lo tiene que borrar.
++TEST(Unfold, ResetMidPosition)
++{
++    REQUIRE_RUN();
++    ASSERT_TRUE(R.err_sim.empty()) << R.err_sim;
++    const std::size_t nc = R.sch.cycles.size();
++
++    // indice de cada muestra dentro de su posicion (la que cierra close[k] >= j)
++    std::vector<long> pos_idx(R.cs.n, 0);
++    long start = 0;
++    for (std::size_t k = 0; k < R.cs.n_out; ++k) {
++        for (long j = start; j <= R.cs.close[k]; ++j) pos_idx[static_cast<std::size_t>(j)] = j - start;
++        start = R.cs.close[k] + 1;
++    }
++    for (const std::size_t frac : {1u, 2u, 3u}) {
++        std::size_t rst_at = nc * frac / 4;
++        while (rst_at < nc) {
++            const stim::Cycle& cy = R.sch.cycles[rst_at];
++            if (cy.valid && (L == 1 || pos_idx[static_cast<std::size_t>(cy.k)] >= 1)) break;
++            ++rst_at;
++        }
++        ASSERT_LT(rst_at, nc) << "no hay donde poner el reset";
++        expect_reset_run(R, rst_at);
++    }
++}
++
++// Con una salida en vuelo: el reset llega d = 0, 1, 2 o 3 ciclos despues de la
++// muestra que cierra una posicion, o sea con esa posicion en la entrada o en las
++// etapas 1, 2 o 3. Lo que estaba en vuelo se pierde: si algun valid no se borra,
++// sale una posicion de mas (en el ciclo del reset o despues); si la etapa 4
++// carga en el ciclo del reset, o_m se mueve sin o_valid. Tres posiciones (a 1/3,
++// 1/2 y 2/3 del caso): con una sola, la M de la posicion perdida podria ser
++// igual a la anterior y el movimiento no se veria.
++TEST(Unfold, ResetWithOutputInFlight)
++{
++    REQUIRE_RUN();
++    ASSERT_TRUE(R.err_sim.empty()) << R.err_sim;
++    ASSERT_GT(R.cs.n_out, 0u);
++    for (const std::size_t k : {R.cs.n_out / 3, R.cs.n_out / 2, 2 * R.cs.n_out / 3}) {
++        const long close_cycle = R.sch.in_cycle[static_cast<std::size_t>(R.cs.close[k])];
++        for (const long d : {0L, 1L, 2L, 3L}) {
++            expect_reset_run(R, static_cast<std::size_t>(close_cycle + d));
++        }
++    }
++}
++
+ // Los chequeos de rango (P5) tienen que disparar con una muestra valida fuera de
+ // su ancho, y no con los extremos del rango ni con basura fuera de rango cuando
+ // i_valid = 0. Sin esto, un chequeo mas laxo que el ancho del RTL pasaria igual:
+diff --git a/modules/unfold/testbench/unfold_tb.cpp b/modules/unfold/testbench/unfold_tb.cpp
+index 1a77549..19f43e5 100644
+--- a/modules/unfold/testbench/unfold_tb.cpp
++++ b/modules/unfold/testbench/unfold_tb.cpp
+@@ -23,6 +23,13 @@
+ // por posicion cerrada, cada una LATENCY ciclos despues de la muestra que la
+ // cerro, y o_m y o_err iguales al Python (m_ref.bin, close_ref.bin). La
+ // verificacion completa es el gtest.
++//
++// RST_CYCLE (UNFOLD_RST_CYCLE, default 0 = sin reset): el estimulo corre hasta
++// el ciclo RST_CYCLE - 1; en RST_CYCLE va i_rst = 1 CON i_valid = 1 (la entrada
++// de ese ciclo, que el reset descarta: asi el reset tiene que borrar el
++// contador de bobinas aunque llegue una muestra) y desde RST_CYCLE + 1 el
++// estimulo entero otra vez. El chequeo cuenta solo lo que sale despues del
++// reset; lo de antes queda en los vectores y el vm lo compara igual.
+ 
+ #include "unfold_tb.hpp"
+ #include "unfold_stimulus.hpp"
+@@ -44,6 +51,10 @@ using unfold::AF;
+ using unfold::word_t;
+ namespace stim = unfold_stimulus;
+ 
++#ifndef UNFOLD_RST_CYCLE
++#define UNFOLD_RST_CYCLE 0
++#endif
++
+ tb_args parse_args(int argc, char** argv)
+ {
+     tb_args args;
+@@ -91,8 +102,17 @@ void run_tb(const tb_args& args)
+         throw std::runtime_error(cs.dir + ": " + mismatch + ": " + stim::regen_hint());
+     }
+ 
+-    const stim::Schedule sch = stim::build(cs, static_cast<std::size_t>(args.n_cycles));
+-    const std::size_t n_cycles = args.n_cycles > 0 ? static_cast<std::size_t>(args.n_cycles) : sch.cycles.size();
++    // Con reset: la corrida entera arranca en t0 = RST_CYCLE + 1 (antes, el mismo
++    // estimulo cortado en RST_CYCLE).
++    const long rst_at = UNFOLD_RST_CYCLE;
++    if (rst_at < 0) {
++        throw std::runtime_error("RST_CYCLE tiene que ser >= 0");
++    }
++    const std::size_t t0 = rst_at > 0 ? static_cast<std::size_t>(rst_at) + 1 : 0;
++    const std::size_t min_run = args.n_cycles > static_cast<int>(t0) ? static_cast<std::size_t>(args.n_cycles) - t0 : 0;
++    const stim::Schedule sch = stim::build(cs, min_run);
++    const stim::Schedule pre = stim::build(cs, t0);   // el mismo estimulo, para los ciclos antes del reset
++    const std::size_t n_cycles = args.n_cycles > 0 ? static_cast<std::size_t>(args.n_cycles) : t0 + sch.cycles.size();
+ 
+     rtl::ClockDomain     clk;
+     unfold::unfold_model dut;
+@@ -112,6 +132,7 @@ void run_tb(const tb_args& args)
+         vectors.add_in_port("i_u_im_" + std::to_string(a), dut.i_u_im[a]);
+     }
+     vectors.add_in_port("i_d", dut.i_d);
++    vectors.add_in_port("i_rst", dut.i_rst);
+ 
+     vectors.add_out_port("o_valid", dut.o_valid);
+     vectors.add_out_port("o_err",   dut.o_err);
+@@ -122,25 +143,37 @@ void run_tb(const tb_args& args)
+ 
+     std::cout << "[unfold_tb] " << cs.dir << ": muestras = " << cs.n << ", posiciones = " << cs.n_out
+               << ", GAP_PCT = " << stim::GAP_PCT << ", n_cycles = " << n_cycles
+-              << (args.n_cycles > 0 ? "" : " (automatico)") << "\n";
++              << (args.n_cycles > 0 ? "" : " (automatico)") << ", rst_cycle = " << rst_at << "\n";
+ 
+-    std::size_t n_valid = 0, n_late = 0, n_bad = 0, n_err = 0;
++    std::size_t n_valid = 0, n_late = 0, n_bad = 0, n_err = 0, n_valid_pre = 0;
+     long first_valid = -1, last_valid = -1;
+     std::string first_err;
+ 
+     for (std::size_t c = 0; c < n_cycles; ++c) {
+-        stim::drive(dut, sch.cycles[c]);
++        const bool rst = rst_at > 0 && c == static_cast<std::size_t>(rst_at);
++        if (c < t0) {
++            stim::Cycle in = pre.cycles[c];
++            if (rst) in.valid = true;     // con valid: el reset tiene que mandar
++            stim::drive(dut, in);
++        }
++        else {
++            stim::drive(dut, sch.cycles[c - t0]);
++        }
++        dut.i_rst = unfold::bit_t(rst);
+ 
+         sim.cycle();
+         vectors.sample(sim);
+ 
+-        if (dut.o_valid.value().to_bool()) {
++        if (dut.o_valid.value().to_bool() && c < t0) {
++            ++n_valid_pre;
++        }
++        else if (dut.o_valid.value().to_bool()) {
+             const std::size_t k = n_valid++;
+             if (first_valid < 0) first_valid = static_cast<long>(c);
+             last_valid = static_cast<long>(c);
+             n_err += dut.o_err.value().to_bool() ? 1 : 0;
+             if (k < cs.n_out) {
+-                const long in = sch.in_cycle[static_cast<std::size_t>(cs.close[k])];
++                const long in = sch.in_cycle[static_cast<std::size_t>(cs.close[k])] + static_cast<long>(t0);
+                 if (static_cast<long>(c) != in + unfold::LATENCY && n_late++ == 0 && first_err.empty()) {
+                     first_err = "salida " + std::to_string(k) + " en el ciclo " + std::to_string(c) +
+                                 ", la muestra que cierra entro en el " + std::to_string(in);
+@@ -191,6 +224,7 @@ void run_tb(const tb_args& args)
+     report_file << "LATENCY     : " << unfold::LATENCY << " (N_STAGES - 1)\n";
+     report_file << "GAP_PCT     : " << stim::GAP_PCT << "\n";
+     report_file << "GAP_SEED    : " << stim::GAP_SEED << "\n";
++    report_file << "RST_CYCLE   : " << rst_at << (rst_at > 0 ? " (la corrida chequeada arranca en el ciclo siguiente)" : " (sin reset)") << "\n";
+     report_file << "\n";
+ 
+     report_file << "case.txt\n";
+@@ -203,6 +237,7 @@ void run_tb(const tb_args& args)
+     report_file << "results\n";
+     report_file << "-------\n";
+     report_file << "inputs      : " << cs.n << " muestras (huecos antes de la ultima: " << sch.idle_before_last << ")\n";
++    report_file << "valid antes del reset: " << n_valid_pre << "\n";
+     report_file << "first_valid : " << first_valid << "\n";
+     report_file << "last_valid  : " << last_valid << "\n";
+     report_file << "n_valid     : " << n_valid << " (esperadas " << cs.n_out << ")\n";
+diff --git a/modules/unfold/testbench/unfold_tb.sv b/modules/unfold/testbench/unfold_tb.sv
+index 0aabfc8..8bfa1fd 100644
+--- a/modules/unfold/testbench/unfold_tb.sv
++++ b/modules/unfold/testbench/unfold_tb.sv
+@@ -43,7 +43,8 @@
+ // o_valid: o_m y o_err tienen que quedar quietos entre salidas, como el modelo.
+ //
+ //   entrada  (stimuli/in_ports):  i_valid, i_last, i_a_re, i_a_im,
+-//                                 i_u_re_<a>, i_u_im_<a> (a = 0 ... AF-1), i_d
++//                                 i_u_re_<a>, i_u_im_<a> (a = 0 ... AF-1), i_d,
++//                                 i_rst (casos RST_CYCLE; en los demas, todo 0)
+ //   salida   (actual/out_ports):  o_valid, o_err, o_m_re_<a>, o_m_im_<a>
+ //
+ // Un archivo por campo, en decimal (con signo: A, U, M; sin signo: i_d). El banco
+@@ -77,6 +78,7 @@ module unfold_tb;
+ 
+     // ------------------------------------------------- puertos por campo
+     logic                     i_clock;
++    logic                     i_rst;
+     logic                     i_valid;
+     logic                     i_last;
+     logic signed [NB_A-1:0]   i_a_re;
+@@ -116,6 +118,7 @@ module unfold_tb;
+         .NB_D       (NB_D)
+     ) u_dut (
+         .i_clock    (i_clock),
++        .i_rst      (i_rst),
+         .i_valid    (i_valid),
+         .i_last     (i_last),
+         .i_a        (w_i_a),
+@@ -135,7 +138,7 @@ module unfold_tb;
+     int    n_cycles;
+     bit    auto_cycles;
+ 
+-    int fd_i_valid, fd_i_last, fd_i_a_re, fd_i_a_im, fd_i_d;
++    int fd_i_valid, fd_i_last, fd_i_a_re, fd_i_a_im, fd_i_d, fd_i_rst;
+     int fd_i_u_re [AF];
+     int fd_i_u_im [AF];
+     int fd_o_valid, fd_o_err, fd_csv;
+@@ -165,7 +168,7 @@ module unfold_tb;
+     endtask
+ 
+     int cycle, n_run, n_valid, n_err;
+-    int s_valid, s_last, s_a_re, s_a_im, s_d, s_u;
++    int s_valid, s_last, s_a_re, s_a_im, s_d, s_u, s_rst;
+ 
+     initial begin
+         if (!$value$plusargs("CASE_DIR=%s", case_dir))
+@@ -192,6 +195,7 @@ module unfold_tb;
+         fd_i_a_re  = open_dat({in_dir, "/i_a_re.dat"},  "r");
+         fd_i_a_im  = open_dat({in_dir, "/i_a_im.dat"},  "r");
+         fd_i_d     = open_dat({in_dir, "/i_d.dat"},     "r");
++        fd_i_rst   = open_dat({in_dir, "/i_rst.dat"},   "r");
+         for (int a = 0; a < AF; a++) begin
+             fd_i_u_re[a] = open_dat($sformatf("%s/i_u_re_%0d.dat", in_dir, a), "r");
+             fd_i_u_im[a] = open_dat($sformatf("%s/i_u_im_%0d.dat", in_dir, a), "r");
+@@ -217,6 +221,7 @@ module unfold_tb;
+         $fwrite(fd_csv, "\n");
+ 
+         // Entradas en reposo hasta el primer ciclo (el RTL no tiene reset).
++        i_rst   = 1'b0;
+         i_valid = 1'b0;
+         i_last  = 1'b0;
+         i_a_re  = '0;
+@@ -245,7 +250,9 @@ module unfold_tb;
+             read_dat(fd_i_a_re, "i_a_re", cycle, s_a_re);
+             read_dat(fd_i_a_im, "i_a_im", cycle, s_a_im);
+             read_dat(fd_i_d,    "i_d",    cycle, s_d);
++            read_dat(fd_i_rst,  "i_rst",  cycle, s_rst);
+ 
++            i_rst   = s_rst[0];
+             i_valid = s_valid[0];
+             i_last  = s_last[0];
+             i_a_re  = s_a_re[NB_A-1:0];
+@@ -284,13 +291,14 @@ module unfold_tb;
+             check_end(fd_i_a_re, "i_a_re", n_run);
+             check_end(fd_i_a_im, "i_a_im", n_run);
+             check_end(fd_i_d,    "i_d",    n_run);
++            check_end(fd_i_rst,  "i_rst",  n_run);
+             for (int a = 0; a < AF; a++) begin
+                 check_end(fd_i_u_re[a], $sformatf("i_u_re_%0d", a), n_run);
+                 check_end(fd_i_u_im[a], $sformatf("i_u_im_%0d", a), n_run);
+             end
+         end
+ 
+-        $fclose(fd_i_valid); $fclose(fd_i_last); $fclose(fd_i_a_re); $fclose(fd_i_a_im); $fclose(fd_i_d);
++        $fclose(fd_i_valid); $fclose(fd_i_last); $fclose(fd_i_a_re); $fclose(fd_i_a_im); $fclose(fd_i_d); $fclose(fd_i_rst);
+         $fclose(fd_o_valid); $fclose(fd_o_err);  $fclose(fd_csv);
+         for (int a = 0; a < AF; a++) begin
+             $fclose(fd_i_u_re[a]); $fclose(fd_i_u_im[a]);
+diff --git a/modules/unfold/testbench/unfold_tb_regression.json b/modules/unfold/testbench/unfold_tb_regression.json
+index 411ccdf..c080254 100644
+--- a/modules/unfold/testbench/unfold_tb_regression.json
++++ b/modules/unfold/testbench/unfold_tb_regression.json
+@@ -51,6 +51,13 @@
+       "vec_gen": { "seed": 24, "d": "rand", "d_junk": true, "parts": ["dsweep:4", "rand:60", "corner", "sat:40", "ties:40"],
+                    "faults": ["drop:2", "dup:2"] } },
+     { "name": "g0", "VEC_DIR": "testbench/vec/g0", "G": 0, "NB_D": 5, "GAP_PCT": 20, "GAP_SEED": 23,
+-      "vec_gen": { "seed": 23, "d": "rand", "d_junk": true, "parts": ["dsweep:3", "sat:40", "ties:40", "corner"] } }
++      "vec_gen": { "seed": 23, "d": "rand", "d_junk": true, "parts": ["dsweep:3", "sat:40", "ties:40", "corner"] } },
++    { "name": "def_rand_rst", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 1203 },
++    { "name": "def_rand_rst_d0", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 802 },
++    { "name": "def_rand_rst_d1", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 803 },
++    { "name": "def_rand_rst_d2", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 804 },
++    { "name": "def_rand_rst_d3", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 805 },
++    { "name": "af3_rst", "VEC_DIR": "testbench/vec/af3", "AF": 3, "ROUND_CONV": 1, "GAP_PCT": 20, "GAP_SEED": 13,
++      "RST_CYCLE": 1041 }
+   ]
+ }

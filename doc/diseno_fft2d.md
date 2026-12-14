@@ -35,13 +35,14 @@ DDR ─HP0─► MM2S ─► FIFO de 2 filas ─► núcleo 1 (N1 = 1024, IFFT) 
 
 **Una bobina.** La pasada 1 saca la fila r de la bobina j en N1 ciclos seguidos (el núcleo exige filas contiguas, H23); entre filas puede haber huecos. El corner-turn escribe cada muestra en el ciclo en que llega (t = r·N1 + slot). Cuando llega la muestra K0 de la **última** fila, el lector arranca y lee T posiciones seguidas, una por ciclo, sin huecos (la pasada 2 necesita cada columna de 512 contigua): eso es la entrada del núcleo 2.
 
-**Primera salida** (entrada continua desde el ciclo 0, encadenando un registro por frontera, RD_LAT = 8):
+**Primera salida** (entrada continua desde el ciclo 0, RD_LAT = 8). *Corregido el 2026-12-06 con el modelo ciclo a ciclo (§9, paso 3):* con la convención de la FFT un registro solo tiene latencia 0 y **cada conexión entre módulos suma 1**. El "+ 2" de abajo eran las 2 conexiones directas (núcleo 1 → `corner_turn` → núcleo 2), no registros. El modelo pone además un registro en cada frontera (decisión del 2026-12-06), que agrega 2 conexiones más:
 
 ```
-L1 + (N2 − 1)·N1 + K0 + (RD_LAT + 2) + 2 + L2  =  1040 + 523 264 + 0 + 10 + 2 + 527  =  524 843 ciclos  =  2,624 ms
+L1 + (N2 − 1)·N1 + K0 + (RD_LAT + 2) + 4 + L2  =  1040 + 523 264 + 0 + 10 + 4 + 527  =  524 845 ciclos  =  2,624 ms   (modelo, verificado)
+L1 + (N2 − 1)·N1 + K0 + (RD_LAT + 2) + 2 + L2  =  524 843                                                              (sin registros de frontera)
 ```
 
-contra 525 857 del modelo de hoy con ping-pong ideal (L1 + T + 2 + L2): el in situ empieza a leer 1023 ciclos antes porque no espera a que la bobina esté entera. ⚠ Esta cuenta exacta sale de sumar las latencias de los módulos (núcleo: 05 §5.7; `corner_turn`: medida en su gtest); la `fft2d` con memoria todavía no tiene modelo ciclo a ciclo que la confirme (plan, §9). s1 da 524 837 con su modelo de tiempos (DW = 1, RL = 4): la diferencia son los registros supuestos.
+contra 525 857 del modelo de hoy con ping-pong ideal (L1 + T + 2 + L2): el in situ empieza a leer 1023 ciclos antes porque no espera a que la bobina esté entera. ✅ Confirmado por el modelo ciclo a ciclo con el `corner_turn` (2026-12-06, [05 §5.7](05_verificacion.md)): primer `o_valid` en 524 845 a tamaño completo. s1 da 524 837 con su modelo de tiempos (DW = 1, RL = 4): la diferencia son los registros supuestos.
 
 **Régimen.** La pasada 1 escribe la bobina j + 1 mientras la pasada 2 lee la j, cada una a una muestra por ciclo: una bobina cada T ciclos, **una trama cada 8T = 20,97 ms**, sin pausa entre bobinas ni entre tramas (el corner-turn no distingue tramas: la bobina 0 de la trama n + 1 sigue a la 7 de la n, y la fase del generador sigue contando). s1 §1: lector sin huecos entre bobinas, RAW mínimo 512, WAR mínimo 1023.
 
@@ -232,7 +233,7 @@ Otros riesgos:
 4. Regla para no pisar: la `fft2d` no arranca la trama f hasta que terminó el `unfold` de la f − 3 (con 3 buffers no espera nunca, s1 §6).
 5. Imagen n escrita → interrupción al PS.
 
-**Reset.** El núcleo FFT tiene `i_rst` síncrono; el `corner_turn` también (contadores, fases y valids; la memoria no hace falta borrarla). `unfold` y `cordic_mag` no tienen reset: el contador de bobinas se resincroniza con `i_last` (decisión 13 de D2) y sus valid arrancan en 0 al configurar la PL. Propuesta: `sense_ctrl` resetea la `fft2d` entera (los dos núcleos y el corner-turn juntos) al arrancar y después de un error, y espera a que se vacíen las FIFO y los DMA (los DMA tienen su propio reset, PG021). Con un aborto en medio de una trama, `unfold` puede sacar una posición mal antes de resincronizar (con `o_err`); ⏳ decidir si se le agrega `i_rst` (pendiente ya anotado en [estado](estado.md)). UG573 v1.14 cap. 2 pide reset síncrono en los FF que manejan los pines de control de la URAM (ya es así).
+**Reset.** El núcleo FFT tiene `i_rst` síncrono; el `corner_turn` también (contadores, fases y valids; la memoria no hace falta borrarla). `unfold` y `cordic_mag` no tienen reset: el contador de bobinas se resincroniza con `i_last` (decisión 13 de D2) y sus valid arrancan en 0 al configurar la PL. Propuesta: `sense_ctrl` resetea la `fft2d` entera (los dos núcleos y el corner-turn juntos) al arrancar y después de un error, y espera a que se vacíen las FIFO y los DMA (los DMA tienen su propio reset, PG021). Con un aborto en medio de una trama, `unfold` puede sacar una posición mal antes de resincronizar (con `o_err`); decidido el 2026-12-06: `unfold` lleva `i_rst` (pregunta 7). **Implementado en la `fft2d` (2026-12-06, paso 4):** `i_rst` a los dos núcleos y al `corner_turn`, y borra los valid de las fronteras y el contador de `o_last`; después de un reset la `fft2d` arranca como recién configurada (el generador vuelve a la fase 0). Verificado con aborto a mitad de una bobina, justo después del disparo y con el generador en otra fase ([05 §5.7](05_verificacion.md)). UG573 v1.14 cap. 2 pide reset síncrono en los FF que manejan los pines de control de la URAM (ya es así).
 
 **Errores (pegajosos en un registro de estado, con interrupción):** `o_err` del corner-turn (lectura vieja: la última fila llegó con huecos; no debería pasar nunca), `o_err` de `unfold` (posición mal cerrada), FIFO de entrada vacía en medio de una fila (no debería pasar si se suelta de a filas enteras), FIFO de salida llena (la DDR no acepta las escrituras de A_l a 0,8 GB/s: el núcleo no tiene backpressure y se perderían datos), errores de los DMA (registros de estado, PG021) y un watchdog de trama.
 
@@ -253,9 +254,10 @@ Otros riesgos:
 
 1. **Julián: síntesis e implementación de `corner_turn`** (parte B): confirma F2 y F6 y elige RD_LAT, `CASCADE_HEIGHT` y la primitiva.
 2. Explicar F1–F10 decisión por decisión y cerrar las preguntas.
-3. **Modelo ciclo a ciclo de la `fft2d` con memoria:** reemplazar el ping-pong ideal de `fft2d.hpp` por el `corner_turn_model` (in situ, disparo en la última fila); la regresión de 28 casos tiene que dar los mismos datos (solo cambia la latencia: L1 + (N2 − 1)·N1 + K0 + RD_LAT + 4 + L2 en vez de L1 + T + 2 + L2) y `fft2d_check_full.py` a tamaño completo igual (0 diferencias).
-4. **RTL de la `fft2d`:** dos `fft1d_r22sdf` + `corner_turn` + FIFO de entrada de 2 filas + `o_last` por bobina. vm con los casos del modelo (incluida la ida y vuelta).
-5. Síntesis e implementación de la `fft2d` (16 + 16 DSP, 64 URAM, el camino crítico del núcleo con 801/384: ~+0,2 ns).
+3. ✅ **Modelo ciclo a ciclo de la `fft2d` con memoria** (2026-12-06, [05 §5.7](05_verificacion.md)): el ping-pong ideal de `fft2d.hpp` reemplazado por el `corner_turn` (in situ, disparo en la última fila) con un registro en cada frontera. Los 28 casos dan las mismas muestras bit a bit; solo cambia la latencia, a L1 + (N2 − 1)·N1 + K0 + RD_LAT + 6 + L2 (524 845) en vez de L1 + T + 2 + L2. `fft2d_check_full.py`: 0 diferencias. 3 casos nuevos para RD_LAT, K0 y el período del generador.
+4. ✅ **RTL de la `fft2d`** (2026-12-06, [05 §5.7](05_verificacion.md); parche `fft2d_rtl_reset.patch`): dos `fft1d_r22sdf` + `corner_turn` + registros de frontera + `o_last` por bobina + `i_rst`, con la interfaz del modelo (la FIFO de entrada de 2 filas va en el wrapper AXI-Stream, decisión de Julián). vm 35/35 con todos los casos del modelo (incluida la ida y vuelta), 3 de reset y uno de tamaño completo (1 573 429 ciclos); el modelo del núcleo 1D tiene `i_rst` (vectores del 1D idénticos). ⏳ Que lo aplique Julián.
+   - ✅ `i_rst` en `unfold` (F9, pregunta 7), 2026-12-06: parche `unfold_rst.patch` ([diseno_unfold_cordic](diseno_unfold_cordic.md) §5, paso 6); ⏳ que lo aplique Julián.
+5. Síntesis e implementación de la `fft2d` (16 + 16 DSP, 64 URAM, el camino crítico del núcleo con 801/384: ~+0,2 ns). Wrappers y JSON listos en el parche del paso 4 (caso `n1024x512_m801_384`, límites 64 URAM y exactamente 32 DSP); ⏳ correrlas (Julián).
 6. Después: coil reorder, escritor de la imagen, `sense_ctrl`, DMA (paso 6 / v1 en placa).
 
 ---
@@ -271,9 +273,12 @@ Otros riesgos:
 
 **Verificado en C++ y XSim (parte B), con el parche aplicado sobre `8e8b0eb`:** el módulo `corner_turn` (modelo; gtest 19 casos / 171 tests; sim 19/19; vm 19/19, tres de tamaño completo, el más largo con 3 bobinas y 2,1 millones de ciclos; el pipeline de Python == el C++ ciclo a ciclo en 16 casos chicos; `MEM_IMPL = 1` (XPM) a mano con `-L xpm`, 8 casos idénticos; 16 mutantes del RTL: los 14 no equivalentes detectados y los 2 equivalentes no; guardas en RTL y C++; los wrappers elaboran en XSim).
 
+**Verificado en C++ y XSim (paso 4, 2026-12-06), en un clon de `ab9694e` con los parches de los pasos 3 y 4:** el RTL de la `fft2d` contra el modelo ciclo a ciclo, todas las señales y los contadores internos en todos los ciclos: vm 35/35 (los 31 casos del modelo, 3 con `i_rst` a mitad de camino y 1 de tamaño completo, 801 / 384, 2 bobinas, primer `o_valid` en 524 845); gtest 46/46 y sim 35/35; el modelo 1D con `i_rst` da los mismos vectores que antes (510 archivos) y su gtest 102/102; mutaciones del reset: RTL 6/7, modelo 7/8, el que queda es equivalente (H41).
+
 **No verificado:**
-- nada sintetizado ni implementado (la URAM inferida, la cascada, el WNS, los LUT del generador son estimaciones);
-- la latencia exacta de la `fft2d` con memoria (falta el modelo, §9 paso 3);
+- la `fft2d` sin sintetizar ni implementar (sí el `corner_turn`, por Julián: H40 y [05 §5.9](05_verificacion.md));
+- ~~nada sintetizado ni implementado (la URAM inferida, la cascada, el WNS, los LUT del generador son estimaciones)~~ (el `corner_turn` sí, 2026-12-06);
+- ~~la latencia exacta de la `fft2d` con memoria~~ (verificada con el modelo el 2026-12-06: 524 845);
 - la eficiencia de la DDR con trozos de 4 KiB y la tasa agregada de los tres puertos (medición 4b);
 - los ~8 RAMB36 de los DMA;
 - que los mapas calculados en el PS caigan solos en la grilla del hardware (razonamiento);

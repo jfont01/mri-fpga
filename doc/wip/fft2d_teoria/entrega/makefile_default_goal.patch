@@ -1,0 +1,17 @@
+diff --git a/scripts/Makefile b/scripts/Makefile
+index 87ff088..6f57645 100644
+--- a/scripts/Makefile
++++ b/scripts/Makefile
+@@ -56,6 +56,12 @@ LDFLAGS := $(EXTRA_LDFLAGS)
+ #
+ # $(file ...) necesita GNU make >= 4.2.
+ 
++# El .d incluido abajo trae una regla para $(TARGET); sin esto seria la primera
++# del Makefile y pasaria a ser la meta por defecto. Si la carpeta build/ se copio
++# o se movio (el .d tiene rutas absolutas viejas), make decia "Nothing to be
++# done" para la ruta vieja y se corria el binario viejo sin aviso (2026-12-06).
++.DEFAULT_GOAL := all
++
+ FLAGS_FILE := $(TARGET).flags
+ DEP_FILE   := $(TARGET).d
+ BUILD_LINE := $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(SRC) $(EXTRA_SRCS) $(LDFLAGS)
