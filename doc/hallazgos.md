@@ -156,6 +156,15 @@ Donde los mapas se anulan, SᴴS es singular. Con Tikhonov λ = 10⁻⁴ no hay 
 De 51,12 dB (complejo) a 52,03 dB (magnitud), con convergente (51,03 → 51,99 en *half-up*): se descarta la parte del error en cuadratura. Más iteraciones sin bits de guarda empeoran (n = 16 sin guarda: 15 LSB).
 *Detalle:* [04 §4.11](04_precision.md), [teoria_cordic](teoria_cordic.md).
 
+**H42. Mapas RSS sin máscara: g de 5 a 7 donde el objeto se pliega sobre aire. Con máscara, g ≈ 1, y lo que queda son fantasmas en PE del propio dato** (2026-12-13)
+Con datos de fastMRI (4 cortes, R = 2, 8 virtuales) y mapas RSS del centro del k-space (c = 24, Hann):
+- **Sin máscara:** NRMSE de 4,4 a 9,3 % y g medio de 1,4 a 1,7 (máximo de 5 a 7), pero en el solape (objeto sobre objeto) g es 1,02–1,06. El problema son los píxeles cuyo compañero cae en el aire: ahí el mapa es ruido normalizado, y SENSE resuelve dos incógnitas donde hay una.
+- **Con máscara** (τ = 0,05 del máximo, d = 8): g medio 1,01–1,02 y NRMSE de 2,2 a 5,2 %.
+- **El residuo es del dato:** en las filas de RO que cruzan el objeto, el aire tiene 1,4–1,5 veces la RSS del ruido puro (fantasmas de movimiento y flujo, a lo largo de PE). Con R = 2, eso cae sobre el objeto.
+- **La grilla está bien** (F5): residuo 3·10⁻¹⁶ y 0,00 % con los mapas del dato completo. Estimar los mapas con la IDFT sin *shifts* da lo mismo.
+
+*Cómo se vio:* NRMSE y g por región (solape / objeto sobre aire) y una realización de ruido puro con las mismas muestras para separar el ruido. *Consecuencia:* mapas RSS **con máscara** (λ > 0, H25); ESPIRiT no hace falta para R = 2. *Detalle:* [teoria_sense §6](teoria_sense.md).
+
 **H31. La parte imaginaria del MAC llega a 2^34: el acumulador necesita 36 bits, no 35** (2026-11-16)
 En un producto complejo de 16 × 16 bits, ur·ai + ui·ar vale +2^31 exacto cuando las cuatro son −2^15; la parte real no pasa de 2^31 − 2^15. Con 8 bobinas, P_im llega a 2^34. La "cota refinada" de 35 bits (§4.9, 2026-10-21) solo valía para la parte real. Se vio recorriendo las 16 combinaciones de extremos en NumPy, al preparar los anchos de D2.
 *Consecuencia:* P de 36 bits a la entrada del redondeo (en el DSP48E2 sobra: acumula en 48). *Detalle:* [04 §4.9 y §4.13](04_precision.md).

@@ -41,6 +41,7 @@ Desde el 2026-11-15 está separada en archivos. Este es el índice. La numeraci�
 | [registro.md](registro.md) | registro de cambios (el más nuevo arriba), versiones por entrega, plan y pendientes anteriores | §12 |
 | [teoria_sense.md](teoria_sense.md), [teoria_fft.md](teoria_fft.md), [teoria_cordic.md](teoria_cordic.md) | teoría, con la trazabilidad de cada fórmula | — |
 | [hallazgos.md](hallazgos.md) | los descubrimientos, uno por uno | — |
+| [explicaciones/](explicaciones/) | explicaciones de una sesión escritas para leer aparte (la del 2026-12-13: implementación de la `fft2d`, mapas de sensibilidad, avance del proyecto, riesgos) | — |
 | [SENSE en el FPGA ecuaciones en limpio.md](SENSE%20en%20el%20FPGA%20ecuaciones%20en%20limpio.md) | export de un documento de claude.ai con las ecuaciones de SENSE (el diagrama se perdió); lo reemplaza [teoria_sense.md](teoria_sense.md) | — |
 
 ## Cómo se mantiene

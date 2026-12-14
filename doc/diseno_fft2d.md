@@ -79,7 +79,7 @@ y_hw[x, p]  =  (−1)^(x + p) · fold( ifftshift(c) )[x, p]
 o sea **los cuadrantes cambiados**, no solo un signo. Lo que dice [datasets_reales.md](datasets_reales.md) §3.8 ("con k-space centrado |m̂| no cambia") vale para `fftshift(fft2(c))` (el check D de `fft2d_ref`), no para la convención de fastMRI: hay que corregirlo en la bitácora. El signo (−1)^(x + p) es común a las 8 bobinas y a las dos réplicas (p y p + 512 tienen la misma paridad) y desaparece con la magnitud.
 
 **Arreglo sin hardware:**
-1. Los mapas tienen que estar en la grilla del hardware: S_hw = ifftshift(S). Si el PS estima los mapas de las líneas ACS con la misma IDFT sin shifts que usa el hardware, ya salen en esa grilla y no hay que hacer nada (⚠ esto último es razonamiento, no lo simulé).
+1. Los mapas tienen que estar en la grilla del hardware: S_hw = ifftshift(S). Si el PS estima los mapas de las líneas ACS con la misma IDFT sin shifts que usa el hardware, ya salen en esa grilla y no hay que hacer nada. ✅ *Verificado el 2026-12-13 con 4 cortes de fastMRI ([teoria_sense §6.4–6.5](teoria_sense.md), H42): salen $(-1)^{x+y}$ ifftshift(S), con diferencia 0,0, y la imagen en magnitud es la misma.*
 2. La imagen se escribe con direcciones: x = br10(t1) XOR 512 e y = br9(t2) + 512·(1 − a) (s3 3b: error 1,3·10⁻¹⁵).
 3. Si el submuestreo toma las líneas impares (δ = 1), las réplicas se suman con (−1)^a: va en U (S_eff[l, a] = (−1)^a S[l, a]; s3 §4).
 
@@ -257,7 +257,7 @@ Otros riesgos:
 3. ✅ **Modelo ciclo a ciclo de la `fft2d` con memoria** (2026-12-06, [05 §5.7](05_verificacion.md)): el ping-pong ideal de `fft2d.hpp` reemplazado por el `corner_turn` (in situ, disparo en la última fila) con un registro en cada frontera. Los 28 casos dan las mismas muestras bit a bit; solo cambia la latencia, a L1 + (N2 − 1)·N1 + K0 + RD_LAT + 6 + L2 (524 845) en vez de L1 + T + 2 + L2. `fft2d_check_full.py`: 0 diferencias. 3 casos nuevos para RD_LAT, K0 y el período del generador.
 4. ✅ **RTL de la `fft2d`** (2026-12-06, [05 §5.7](05_verificacion.md); parche `fft2d_rtl_reset.patch`): dos `fft1d_r22sdf` + `corner_turn` + registros de frontera + `o_last` por bobina + `i_rst`, con la interfaz del modelo (la FIFO de entrada de 2 filas va en el wrapper AXI-Stream, decisión de Julián). vm 35/35 con todos los casos del modelo (incluida la ida y vuelta), 3 de reset y uno de tamaño completo (1 573 429 ciclos); el modelo del núcleo 1D tiene `i_rst` (vectores del 1D idénticos). ⏳ Que lo aplique Julián.
    - ✅ `i_rst` en `unfold` (F9, pregunta 7), 2026-12-06: parche `unfold_rst.patch` ([diseno_unfold_cordic](diseno_unfold_cordic.md) §5, paso 6); ⏳ que lo aplique Julián.
-5. Síntesis e implementación de la `fft2d` (16 + 16 DSP, 64 URAM, el camino crítico del núcleo con 801/384: ~+0,2 ns). Wrappers y JSON listos en el parche del paso 4 (caso `n1024x512_m801_384`, límites 64 URAM y exactamente 32 DSP); ⏳ correrlas (Julián).
+5. ✅ **Síntesis e implementación de la `fft2d`** (2026-12-13, [05 §5.7](05_verificacion.md)): 200 MHz con WNS **+0,362 ns** (Fmax 215,6 MHz), 64 URAM, 32 DSP, 0 BRAM, 5680 LUT, 2385 FF. Camino crítico: la BF2I escalada de la unidad 3 del núcleo 2 (384) → A del DSP, como en el núcleo solo. `unfold` con `i_rst`: +0,978 / +0,845 ns.
 6. Después: coil reorder, escritor de la imagen, `sense_ctrl`, DMA (paso 6 / v1 en placa).
 
 ---
@@ -276,7 +276,7 @@ Otros riesgos:
 **Verificado en C++ y XSim (paso 4, 2026-12-06), en un clon de `ab9694e` con los parches de los pasos 3 y 4:** el RTL de la `fft2d` contra el modelo ciclo a ciclo, todas las señales y los contadores internos en todos los ciclos: vm 35/35 (los 31 casos del modelo, 3 con `i_rst` a mitad de camino y 1 de tamaño completo, 801 / 384, 2 bobinas, primer `o_valid` en 524 845); gtest 46/46 y sim 35/35; el modelo 1D con `i_rst` da los mismos vectores que antes (510 archivos) y su gtest 102/102; mutaciones del reset: RTL 6/7, modelo 7/8, el que queda es equivalente (H41).
 
 **No verificado:**
-- la `fft2d` sin sintetizar ni implementar (sí el `corner_turn`, por Julián: H40 y [05 §5.9](05_verificacion.md));
+- ~~la `fft2d` sin sintetizar ni implementar~~ (implementada el 2026-12-13: +0,362 ns a 200 MHz, [05 §5.7](05_verificacion.md));
 - ~~nada sintetizado ni implementado (la URAM inferida, la cascada, el WNS, los LUT del generador son estimaciones)~~ (el `corner_turn` sí, 2026-12-06);
 - ~~la latencia exacta de la `fft2d` con memoria~~ (verificada con el modelo el 2026-12-06: 524 845);
 - la eficiencia de la DDR con trozos de 4 KiB y la tasa agregada de los tres puertos (medición 4b);

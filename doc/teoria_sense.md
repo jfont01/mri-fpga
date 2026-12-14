@@ -164,20 +164,83 @@ $$
 
 El $1/K_c$ no se corrige: el CORDIC calcula la magnitud multiplicando por su ganancia $K_c$, así que a la salida queda $|\hat{m}|$ en la escala correcta ($\approx |\hat{m}| \cdot 2^{F_{\text{OUT}}}$, con el corrimiento $D = 49 - S - E - F_{\text{OUT}}$ de §4.11). **Verificado (NumPy, `mac_cordic_fxp.py`, 2026-11-16):** el lado derecho difiere de $\hat{m}$ en un 39 % ($1 - 1/K_{12}$) y de $\hat{m}/K_{12}$ en $3\cdot10^{-5}$ (la cuantización de $U''$; $5\cdot10^{-5}$ con otra semilla en la PC con WSL2); a la salida del CORDIC, el error contra $|\hat{m}|\cdot 2^{F_{\text{OUT}}}$ tiene media $+0{,}01$ LSB (la escala es la correcta). *(Corrección del 2026-11-16: antes este párrafo decía que la PL calcula $\hat{m}$, sin el $1/K_c$.)* $U''$ son 2 × 8 coeficientes complejos de 16 + 16 bits por posición: **32 MiB** en DDR, guardados en el mismo orden bit-reversed en que sale la IFFT 2D (así el MAC no reordena nada).
 
-## 6. Los mapas de sensibilidad (pendiente)
+## 6. Los mapas de sensibilidad
 
-Hasta ahora usamos mapas **sintéticos** (`model/gen/gen_smaps.py`). Con datos reales hay que estimarlos, una vez por sesión, en el PS:
+Hasta el 2026-12-13 usamos mapas **sintéticos** (`model/gen/gen_smaps.py`). Con datos reales hay que estimarlos, una vez por sesión. Por ahora en la PC (decisión de Julián del 2026-12-05, opción A); en el A53, más adelante.
 
-- Se necesita el **centro del k-space completo** (líneas ACS, que fastMRI trae) para tener imágenes de baja resolución $I_l$ de cada bobina sin plegado.
-- **RSS** (*root sum of squares*):
+### 6.1 Qué es un mapa y por qué alcanza uno relativo
+
+La imagen de la bobina l es el objeto multiplicado por la sensibilidad de esa bobina, más ruido:
 
 $$
-s_l = \frac{I_l}{\sqrt{\sum_{l'} \left|I_{l'}\right|^2}}
+I_l(\mathbf{r}) = C_l(\mathbf{r})\, m(\mathbf{r}) + n_l(\mathbf{r})
 $$
 
-  Simple, pero la división se va al infinito afuera del objeto (hay que enmascarar o regularizar) y el cociente crudo es ruidoso (hay que suavizar).
-- **ESPIRiT:** método por autovectores de una matriz armada con el k-space de calibración; da mapas más limpios y enmascarados.
-- ⏳ Elegir el método y medir su costo en el A53 (estimación inicial: ~79 Mflop, decenas de ms).
+SENSE no necesita $C_l$ en unidades absolutas: si todos los mapas se multiplican por la misma función $h(\mathbf{r})$ (compleja), la reconstrucción da $m/h$. Lo que importa es la relación **entre** bobinas en cada píxel. Como el hardware entrega $|\hat{m}|$ (CORDIC), la fase de $h$ desaparece y queda solo su módulo, que define "en qué escala" sale la imagen.
+
+### 6.2 RSS del centro del k-space
+
+1. Del k-space **completo** (un *pre-scan* de calibración; en fastMRI, el centro del dato completo) se toma un bloque central de $c_{\text{PE}} \times c_{\text{RO}}$ muestras con ventana de Hann, se rellena con ceros a 1024 × 1024 y se hace la IFFT 2D. Salen imágenes de baja resolución $I_l^{\text{low}}$, sin plegado.
+2. Se normaliza por la raíz de la suma de cuadrados:
+
+$$
+s_l(\mathbf{r}) = \frac{I_l^{\text{low}}(\mathbf{r})}{\sqrt{\sum_{l'} \left| I_{l'}^{\text{low}}(\mathbf{r}) \right|^2}}
+$$
+
+- **El objeto se cancela en el cociente:** $I_l^{\text{low}} \approx C_l\, m^{\text{low}}$ porque $C_l$ es suave, así que $s_l \approx C_l\, e^{j\varphi_m} / \lVert C \rVert$. Es el mapa verdadero dividido por $h = \lVert C \rVert\, e^{-j\varphi_m}$ (§6.1). La fase del objeto queda adentro del mapa y se va con la magnitud.
+- **Escala de la imagen:** con estos mapas, $\sum_l |s_l|^2 = 1$ en cada píxel, y SENSE sin acelerar da $\sum_l s_l^* I_l$, que es la RSS de las imágenes si los mapas salen del mismo dato. Por eso la referencia natural es la RSS del k-space completo.
+- **λ en unidades absolutas:** como la diagonal de $S^{\mathsf{H}}S$ vale 1 adentro de la máscara, "λ = 10⁻⁴ × mediana de diag(SᴴS)" es λ = 10⁻⁴ (la mediana tomada adentro de la máscara).
+- La ventana de Hann evita el *ringing* (Gibbs) del recorte del k-space. $c_{\text{RO}} = 2\,c_{\text{PE}}$ porque el FOV de RO de fastMRI está sobremuestreado × 2: así la resolución física es la misma en los dos ejes.
+- *(Corrección del 2026-12-13: antes acá decía que "la división se va al infinito afuera del objeto". No: $|s|$ vale 1 en todos lados. Afuera del objeto $s_l$ es ruido dividido por su propia norma, un vector unitario sin sentido físico, y el problema es ese.)*
+
+### 6.3 La máscara
+
+Afuera del objeto, $s_l$ es un vector de norma 1 que no dice nada de la bobina. SENSE lo toma en serio: para un píxel del objeto cuyo compañero plegado cae en el aire, resuelve dos incógnitas en vez de una, y si los dos vectores de mapa se parecen, la matriz queda mal condicionada.
+
+- **Con máscara**, $s_l = 0$ afuera. Para ese píxel, $S$ tiene una columna nula y con λ > 0 el compañero sale 0: queda una sola incógnita y g = 1.
+- **Máscara:** RSS de baja resolución > τ · máximo, rellenando los huecos, y dilatada d píxeles. La regla es **no cortar objeto**: un píxel del objeto con mapa 0 no se reconstruye, y su señal se va al compañero.
+- **No dilatar de más:** el borde agregado es aire con mapas sin sentido, y vuelve a aparecer el problema de arriba.
+
+### 6.4 Grilla del hardware
+
+La IFFT 2D sin *shifts* sobre el k-space centrado de fastMRI entrega, para cada bobina,
+
+$$
+y_{hw}[x, p] = \frac{1}{1024}\, (-1)^{x + p}\, \Big( \tilde{I}[x, p] + \tilde{I}[x, p + 512] \Big),
+\qquad \tilde{I} = \operatorname{ifftshift}(I)
+$$
+
+Por eso los mapas van como $S_{hw} = \operatorname{ifftshift}(S)$, en los dos ejes. Si el PS estima los mapas con la misma IDFT sin *shifts*, salen $(-1)^{x+y}\,\operatorname{ifftshift}(S)$: el signo es el mismo para las 8 bobinas y para las dos réplicas (p y p + 512 tienen la misma paridad), así que la magnitud de la imagen no cambia.
+
+### 6.5 Resultados con fastMRI (2026-12-13, NumPy, 4 cortes)
+
+Estudio `smaps_study.py` y `smaps_regions.py` (scratchpad; copia en `~/mri-fpga-wip/smaps/`). Preprocesamiento de `fastmri_prep.py`: blanqueo, 8 virtuales y relleno a 1024 × 1024. Después: líneas pares de PE, IFFT sin *shifts* (la del hardware), U por LDLᴴ con `unfold_ref.py` y la imagen de vuelta a la grilla centrada. Todo en `double`, sin cuantizar: mide los mapas, no el hardware.
+
+Cortes: `AXT2_209` (3 T), `AXFLAIR_200` (3 T), `AXT1POST_205` (1,5 T) y `AXT1_202` (1,5 T, 272 líneas de PE). El objeto ocupa el 61–74 % del FOV en PE, así que con R = 2 entre el 16 y el 43 % del objeto se pliega sobre objeto ("solape"); el resto, sobre aire.
+
+| Mapas | NRMSE contra la RSS completa | g medio | g p99 | g máx. | g en el solape |
+|---|---|---|---|---|---|
+| Del dato completo (crimen inverso, control) | 0,00 % | — | — | — | — |
+| RSS, c = 24, **sin máscara** | 4,4–9,3 % | 1,37–1,72 | 4,0–4,9 | 5,4–6,7 | 1,02–1,06 |
+| RSS, c = 24, **τ = 0,05, d = 8** | **2,2–5,2 %** | **1,01–1,02** | 1,06–1,17 | 1,15–1,71 | 1,02–1,06 |
+| ídem, d = 16 | 2,2–5,2 % | 1,01–1,03 | 1,10–1,38 | 1,42–2,72 | igual |
+| ídem, τ = 0,20, d = 0 (ajustada) | 2,2–5,7 % | ≈ 1 | — | — | igual; en `AXT2_209` corta 1,2 % del objeto y el NRMSE sube de 3,6 a 4,4 % |
+| c = 16 / 32 / 48 (τ = 0,05, d = 8) | c = 16: +0,1 a +0,2 puntos respecto de c = 24; c = 32 y 48: −0,03 a −0,1 | — | — | — | — |
+
+- **Grilla (§6.4), verificado:** residuo relativo 3–4·10⁻¹⁶ en los 4 cortes, c = 1/1024 exacto. Con los mapas del dato completo, en la grilla del hardware con ifftshift, la reconstrucción coincide con la RSS (NRMSE 0,00 %). Los mapas estimados con la IDFT sin *shifts* son $(-1)^{x+y}\,\operatorname{ifftshift}(S)$ exactamente (diferencia 0,0) y dan la misma imagen. Esto cierra el ⚠ de [diseno_fft2d](diseno_fft2d.md) F5, punto 1.
+- **Sin máscara es malo:** g llega a 5–7 justo donde no debería haber nada que desplegar (objeto sobre aire). En el solape g es 1,02–1,06 igual: 8 bobinas virtuales separan bien dos réplicas a medio FOV de distancia.
+- **Con máscara**, g ≈ 1 casi en todo el objeto. De 0 a 8 píxeles de dilatación da lo mismo; con 16, g máx. sube por el borde de aire.
+- **λ:** 0 y 10⁻⁴ dan lo mismo sin máscara; con máscara hace falta λ > 0 (H25).
+- **Lo que queda (2–5 %) no son los mapas: son fantasmas en PE del propio dato.**
+  - En las filas de RO que cruzan el objeto, la RSS del aire vale 1,4–1,5 veces la de ruido puro; en las filas sin objeto, 1,0. Es señal que el movimiento y el flujo reparten a lo largo de PE.
+  - Con R = 2 y máscara, lo que hay en el aire a medio FOV se suma sobre el objeto: 2,5–5,6 % de la norma del objeto, contra 1,4–2,6 % si fuera solo ruido.
+  - La referencia (RSS del dato completo) deja esos fantasmas en el aire; SENSE con máscara los pone encima del objeto.
+  - El ruido solo explica 1,2–2,5 % (con g ≈ 1, es el √2 de medir la mitad).
+- **ESPIRiT:** no lo probé (`sigpy` no está en el venv). Con R = 2, FOV completo y g ≈ 1, le queda poco para mejorar: a lo sumo, el error de los mapas en el solape, que no separé del resto. Su otra ventaja es la máscara automática, por autovalores. Queda como comparación opcional.
+- ⏳ **Pendiente:**
+  - elegir τ, d y c con la población completa (394 cortes), no con 4;
+  - medir el costo en el A53 (estimación inicial: ~79 Mflop, decenas de ms);
+  - un caso con movimiento entre la calibración y las tramas (la máscara dilatada da margen; no está medido).
 
 ## 7. Nuestros números
 
