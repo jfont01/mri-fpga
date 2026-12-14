@@ -42,11 +42,21 @@
 //   3. acumulador   P[AF] de NB_P bits                               CE: v2
 //                   v3 = v2 && close; err y el corrimiento
 //                   decodificado de d                                CE: v2 && close
-//   4. salida       M[AF] = sat(round(P / 2^s)), o_err               CE: v3
+//   4. salida       M[AF] = sat(round(P / 2^s)), o_err               CE: v3 && !i_rst
 //
 // Entre salidas validas o_m y o_err quedan quietos (el vm compara todos los
-// ciclos). Sin reset: todo arranca en 0 (valor inicial de los registros), como
-// el modelo; los valid tambien, asi que el primer o_valid es de verdad.
+// ciclos). Todo arranca en 0 (valor inicial de los registros), como el modelo;
+// los valid tambien, asi que el primer o_valid es de verdad.
+//
+// RESET (i_rst, sincronico, activo alto; decision F9 de doc/diseno_fft2d.md):
+// borra el contador de bobinas r_l y los cuatro valid (7 FF con L = 8). Lo que
+// estaba en vuelo se pierde y la primera muestra valida despues del reset abre
+// una posicion nueva (l = 0, el acumulador carga). Los registros de datos no se
+// resetean (los A/B, M y P de los DSP quedan como estaban); la etapa 4 ademas
+// no carga en el ciclo del reset (CE = v3 && !i_rst), asi o_m y o_err no se
+// mueven en ningun ciclo sin o_valid, tampoco en el del reset. Sin reset, un
+// aborto a mitad de una posicion deja r_l corrido: la trama siguiente cierra mal
+// sus primeras posiciones y prende o_err aunque este sana.
 //
 // LATENCY, con la convencion de la FFT (gtest LatencyMatchesFormula): si la
 // muestra que cierra la posicion se pone antes del flanco numero c, o_valid se
@@ -120,6 +130,7 @@ module unfold #(
   parameter int NB_D       = 6               // i_d, sin signo
 )(
   input  wire                    i_clock,
+  input  wire                    i_rst,      // sincronico, activo alto: r_l y los valid
   input  wire                    i_valid,
   input  wire                    i_last,     // ultima bobina de la posicion
   input  wire [2*NB_A-1:0]       i_a,        // {im, re}
@@ -215,15 +226,16 @@ module unfold #(
   wire w_l_end = (r_l == NB_CNT'(L - 1));
 
   always @(posedge i_clock) begin
-    r_v1 <= i_valid;
+    r_v1 <= i_valid && !i_rst;
     if (i_valid) begin
       r_last1 <= i_last;
       r_l1    <= r_l;
       r_d1    <= i_d;
       r_a1_re <= w_a_re;
       r_a1_im <= w_a_im;
-      r_l     <= (i_last || w_l_end) ? '0 : r_l + 1'b1;
     end
+    if (i_rst)        r_l <= '0;
+    else if (i_valid) r_l <= (i_last || w_l_end) ? '0 : r_l + 1'b1;
   end
 
   // =========================================================================
@@ -238,7 +250,7 @@ module unfold #(
   wire w_l1_end = (r_l1 == NB_CNT'(L - 1));
 
   always @(posedge i_clock) begin
-    r_v2 <= r_v1;
+    r_v2 <= r_v1 && !i_rst;
     if (r_v1) begin
       r_first2 <= (r_l1 == '0);
       r_close2 <= r_last1 | w_l1_end;
@@ -270,7 +282,7 @@ module unfold #(
   reg  [NB_X:0]     r_th3  = '0;
 
   always @(posedge i_clock) begin
-    r_v3 <= w_close;
+    r_v3 <= w_close && !i_rst;
     if (w_close) begin
       r_err3 <= r_err2;
       r_t3   <= w_t2;
@@ -296,14 +308,16 @@ module unfold #(
   endgenerate
 
   // =========================================================================
-  // Etapa 4: M = sat_NB_M(round(P / 2^s)) (por carril, CE: v3) y o_err
+  // Etapa 4: M = sat_NB_M(round(P / 2^s)) (por carril, CE: v3 && !i_rst) y o_err
   // =========================================================================
   reg r_v4   = 1'b0;
   reg r_err4 = 1'b0;
 
+  wire w_ce4 = r_v3 && !i_rst;    // sin cargar en el ciclo del reset: o_m quieto sin o_valid
+
   always @(posedge i_clock) begin
-    r_v4 <= r_v3;
-    if (r_v3) begin
+    r_v4 <= w_ce4;
+    if (w_ce4) begin
       r_err4 <= r_err3;
     end
   end
@@ -395,7 +409,7 @@ module unfold #(
       reg [NB_M-1:0] r_m_im4 = '0;
 
       always @(posedge i_clock) begin
-        if (r_v3) begin
+        if (w_ce4) begin
           r_m_re4 <= f_p_to_m(r_p_re3, r_t3, w_mask_st, w_mask_fit);
           r_m_im4 <= f_p_to_m(r_p_im3, r_t3, w_mask_st, w_mask_fit);
         end

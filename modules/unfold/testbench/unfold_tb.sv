@@ -43,7 +43,8 @@
 // o_valid: o_m y o_err tienen que quedar quietos entre salidas, como el modelo.
 //
 //   entrada  (stimuli/in_ports):  i_valid, i_last, i_a_re, i_a_im,
-//                                 i_u_re_<a>, i_u_im_<a> (a = 0 ... AF-1), i_d
+//                                 i_u_re_<a>, i_u_im_<a> (a = 0 ... AF-1), i_d,
+//                                 i_rst (casos RST_CYCLE; en los demas, todo 0)
 //   salida   (actual/out_ports):  o_valid, o_err, o_m_re_<a>, o_m_im_<a>
 //
 // Un archivo por campo, en decimal (con signo: A, U, M; sin signo: i_d). El banco
@@ -77,6 +78,7 @@ module unfold_tb;
 
     // ------------------------------------------------- puertos por campo
     logic                     i_clock;
+    logic                     i_rst;
     logic                     i_valid;
     logic                     i_last;
     logic signed [NB_A-1:0]   i_a_re;
@@ -116,6 +118,7 @@ module unfold_tb;
         .NB_D       (NB_D)
     ) u_dut (
         .i_clock    (i_clock),
+        .i_rst      (i_rst),
         .i_valid    (i_valid),
         .i_last     (i_last),
         .i_a        (w_i_a),
@@ -135,7 +138,7 @@ module unfold_tb;
     int    n_cycles;
     bit    auto_cycles;
 
-    int fd_i_valid, fd_i_last, fd_i_a_re, fd_i_a_im, fd_i_d;
+    int fd_i_valid, fd_i_last, fd_i_a_re, fd_i_a_im, fd_i_d, fd_i_rst;
     int fd_i_u_re [AF];
     int fd_i_u_im [AF];
     int fd_o_valid, fd_o_err, fd_csv;
@@ -165,7 +168,7 @@ module unfold_tb;
     endtask
 
     int cycle, n_run, n_valid, n_err;
-    int s_valid, s_last, s_a_re, s_a_im, s_d, s_u;
+    int s_valid, s_last, s_a_re, s_a_im, s_d, s_u, s_rst;
 
     initial begin
         if (!$value$plusargs("CASE_DIR=%s", case_dir))
@@ -192,6 +195,7 @@ module unfold_tb;
         fd_i_a_re  = open_dat({in_dir, "/i_a_re.dat"},  "r");
         fd_i_a_im  = open_dat({in_dir, "/i_a_im.dat"},  "r");
         fd_i_d     = open_dat({in_dir, "/i_d.dat"},     "r");
+        fd_i_rst   = open_dat({in_dir, "/i_rst.dat"},   "r");
         for (int a = 0; a < AF; a++) begin
             fd_i_u_re[a] = open_dat($sformatf("%s/i_u_re_%0d.dat", in_dir, a), "r");
             fd_i_u_im[a] = open_dat($sformatf("%s/i_u_im_%0d.dat", in_dir, a), "r");
@@ -217,6 +221,7 @@ module unfold_tb;
         $fwrite(fd_csv, "\n");
 
         // Entradas en reposo hasta el primer ciclo (el RTL no tiene reset).
+        i_rst   = 1'b0;
         i_valid = 1'b0;
         i_last  = 1'b0;
         i_a_re  = '0;
@@ -245,7 +250,9 @@ module unfold_tb;
             read_dat(fd_i_a_re, "i_a_re", cycle, s_a_re);
             read_dat(fd_i_a_im, "i_a_im", cycle, s_a_im);
             read_dat(fd_i_d,    "i_d",    cycle, s_d);
+            read_dat(fd_i_rst,  "i_rst",  cycle, s_rst);
 
+            i_rst   = s_rst[0];
             i_valid = s_valid[0];
             i_last  = s_last[0];
             i_a_re  = s_a_re[NB_A-1:0];
@@ -284,13 +291,14 @@ module unfold_tb;
             check_end(fd_i_a_re, "i_a_re", n_run);
             check_end(fd_i_a_im, "i_a_im", n_run);
             check_end(fd_i_d,    "i_d",    n_run);
+            check_end(fd_i_rst,  "i_rst",  n_run);
             for (int a = 0; a < AF; a++) begin
                 check_end(fd_i_u_re[a], $sformatf("i_u_re_%0d", a), n_run);
                 check_end(fd_i_u_im[a], $sformatf("i_u_im_%0d", a), n_run);
             end
         end
 
-        $fclose(fd_i_valid); $fclose(fd_i_last); $fclose(fd_i_a_re); $fclose(fd_i_a_im); $fclose(fd_i_d);
+        $fclose(fd_i_valid); $fclose(fd_i_last); $fclose(fd_i_a_re); $fclose(fd_i_a_im); $fclose(fd_i_d); $fclose(fd_i_rst);
         $fclose(fd_o_valid); $fclose(fd_o_err);  $fclose(fd_csv);
         for (int a = 0; a < AF; a++) begin
             $fclose(fd_i_u_re[a]); $fclose(fd_i_u_im[a]);

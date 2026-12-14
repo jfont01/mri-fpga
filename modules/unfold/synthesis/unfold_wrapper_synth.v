@@ -54,14 +54,14 @@
 //     registro de desplazamiento que carga NB_PIN bits por ciclo desde i_data.
 //     Cada bit del registro es un FF que va al DUT (con fanout al siguiente: no
 //     se puede absorber en el DSP ni en un SRL), igual que un registro de
-//     entrada. i_valid, i_last e i_d se registran tal cual.
+//     entrada. i_rst, i_valid, i_last e i_d se registran tal cual.
 //   * salida: o_m se registra entero (AF*2*NB_M FF) y despues se pliega con XOR
 //     en NB_PIN bits, que se registran otra vez antes del pin. Cada bit de o_m
 //     llega a algun pin, asi que Vivado no puede podar nada; el XOR es un nivel
 //     de LUT entre registros, lejos del camino critico.
 //
-// Con los defaults: 1 + 2 + 6 + 16 entradas y 2 + 16 salidas = 43 pines. Los
-// registros del arnes suman NB_DATA + 2 + NB_D + AF*2*NB_M + 2 + NB_PIN FF.
+// Con los defaults: 1 + 3 + 6 + 16 entradas y 2 + 16 salidas = 44 pines. Los
+// registros del arnes suman NB_DATA + 3 + NB_D + AF*2*NB_M + 2 + NB_PIN FF.
 // -----------------------------------------------------------------------------
 module unfold_wrapper_synth #(
     parameter int L          = `UNFOLD_L,
@@ -75,6 +75,7 @@ module unfold_wrapper_synth #(
     parameter int NB_PIN     = 16                 // pines de datos de entrada y de salida
 )(
     input  wire               i_clock,
+    input  wire               i_rst,
     input  wire               i_valid,
     input  wire               i_last,
     input  wire [NB_D-1:0]    i_d,
@@ -90,12 +91,14 @@ module unfold_wrapper_synth #(
     localparam int N_FOLD  = (NB_OM + NB_PIN - 1) / NB_PIN;    // tramos de NB_PIN bits
 
     // -------------------------------------------------- registros de entrada
+    reg               r_rst   = 1'b1;
     reg               r_valid = 1'b0;
     reg               r_last  = 1'b0;
     reg [NB_D-1:0]    r_d     = '0;
     reg [NB_DATA-1:0] r_data  = '0;
 
     always @(posedge i_clock) begin
+        r_rst   <= i_rst;
         r_valid <= i_valid;
         r_last  <= i_last;
         r_d     <= i_d;
@@ -118,6 +121,7 @@ module unfold_wrapper_synth #(
         .NB_D       (NB_D)
     ) u_dut (
         .i_clock    (i_clock),
+        .i_rst      (r_rst),
         .i_valid    (r_valid),
         .i_last     (r_last),
         .i_a        (r_data[0     +: NB_IA]),

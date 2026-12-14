@@ -288,6 +288,122 @@ TEST(Unfold, OutputHoldsBetweenOutputs)
     EXPECT_EQ(out_of_range, 0u) << "o_m fuera de NB_M = " << NB_M << " bits con signo";
 }
 
+// Reset (decision F9). El estimulo del caso corre hasta el ciclo rst_at; ahi va
+// i_rst = 1 con i_valid = 1 (la muestra de ese ciclo, que el reset descarta) y
+// desde el ciclo siguiente el estimulo entero otra vez. Lo que sale despues del
+// reset (ciclos contados desde el ciclo siguiente, o_m, o_err) tiene que ser
+// identico a la corrida limpia, y en ninguna parte de la corrida (tampoco en el
+// ciclo del reset) o_m u o_err se mueven sin o_valid.
+void expect_reset_run(const SimRun& R, std::size_t rst_at)
+{
+    const std::size_t nc = R.sch.cycles.size();
+    const std::size_t t0 = rst_at + 1;
+
+    rtl::ClockDomain clk;
+    unfold_model dut;
+    rtl::Simulator sim(clk);
+    sim.add(dut);
+    sim.init();
+
+    std::vector<long> out_cycle;
+    std::vector<arr_t> om_re, om_im;
+    std::vector<bool> oerr;
+    arr_t pmr {}, pmi {};
+    bool perr = false;
+    std::size_t moved = 0;
+    std::string first_moved;
+    bool valid_after_rst = false;      // o_valid despues del flanco del reset: no puede
+    for (std::size_t c = 0; c < t0 + nc; ++c) {
+        const bool rst = (c == rst_at);
+        stim::Cycle in = c < t0 ? R.sch.cycles[std::min(c, nc - 1)] : R.sch.cycles[c - t0];
+        if (rst) in.valid = true;
+        stim::drive(dut, in);
+        dut.i_rst = bit_t(rst);
+        sim.cycle();
+
+        const bool v = dut.o_valid.value().to_bool();
+        arr_t mr {}, mi {};
+        for (int a = 0; a < AF; ++a) {
+            mr[static_cast<std::size_t>(a)] = dut.o_m_re[static_cast<std::size_t>(a)].value();
+            mi[static_cast<std::size_t>(a)] = dut.o_m_im[static_cast<std::size_t>(a)].value();
+        }
+        const bool e = dut.o_err.value().to_bool();
+        if (!v && (mr != pmr || mi != pmi || e != perr) && moved++ == 0) {
+            first_moved = "ciclo " + std::to_string(c);
+        }
+        pmr = mr;
+        pmi = mi;
+        perr = e;
+        if (c == rst_at) valid_after_rst = v;
+        if (v && c >= t0) {
+            out_cycle.push_back(static_cast<long>(c - t0));
+            om_re.push_back(mr);
+            om_im.push_back(mi);
+            oerr.push_back(e);
+        }
+    }
+
+    const std::string at = "reset en el ciclo " + std::to_string(rst_at);
+    EXPECT_EQ(moved, 0u) << "o_m u o_err se movieron sin o_valid en el " << first_moved << ", " << at;
+    EXPECT_FALSE(valid_after_rst) << "salio una posicion en el ciclo del reset (estaba en la etapa 3), " << at;
+    ASSERT_EQ(out_cycle.size(), R.out_cycle.size()) << at;
+    EXPECT_TRUE(out_cycle == R.out_cycle) << "salidas en otros ciclos, " << at;
+    std::size_t bad = 0;
+    for (std::size_t k = 0; k < out_cycle.size(); ++k) {
+        const std::size_t c = static_cast<std::size_t>(R.out_cycle[k]);
+        bad += (om_re[k] != R.m_re[c] || om_im[k] != R.m_im[c] || oerr[k] != R.o_err[c]) ? 1 : 0;
+    }
+    EXPECT_EQ(bad, 0u) << "o_m u o_err distintos de la corrida limpia, " << at;
+}
+
+// A mitad de una posicion: tres puntos (1/4, 1/2 y 3/4 del estimulo), corridos
+// hasta un ciclo con muestra valida que no es la primera de su posicion (con
+// L > 1): el contador de bobinas esta en l >= 1 y el reset lo tiene que borrar.
+TEST(Unfold, ResetMidPosition)
+{
+    REQUIRE_RUN();
+    ASSERT_TRUE(R.err_sim.empty()) << R.err_sim;
+    const std::size_t nc = R.sch.cycles.size();
+
+    // indice de cada muestra dentro de su posicion (la que cierra close[k] >= j)
+    std::vector<long> pos_idx(R.cs.n, 0);
+    long start = 0;
+    for (std::size_t k = 0; k < R.cs.n_out; ++k) {
+        for (long j = start; j <= R.cs.close[k]; ++j) pos_idx[static_cast<std::size_t>(j)] = j - start;
+        start = R.cs.close[k] + 1;
+    }
+    for (const std::size_t frac : {1u, 2u, 3u}) {
+        std::size_t rst_at = nc * frac / 4;
+        while (rst_at < nc) {
+            const stim::Cycle& cy = R.sch.cycles[rst_at];
+            if (cy.valid && (L == 1 || pos_idx[static_cast<std::size_t>(cy.k)] >= 1)) break;
+            ++rst_at;
+        }
+        ASSERT_LT(rst_at, nc) << "no hay donde poner el reset";
+        expect_reset_run(R, rst_at);
+    }
+}
+
+// Con una salida en vuelo: el reset llega d = 0, 1, 2 o 3 ciclos despues de la
+// muestra que cierra una posicion, o sea con esa posicion en la entrada o en las
+// etapas 1, 2 o 3. Lo que estaba en vuelo se pierde: si algun valid no se borra,
+// sale una posicion de mas (en el ciclo del reset o despues); si la etapa 4
+// carga en el ciclo del reset, o_m se mueve sin o_valid. Tres posiciones (a 1/3,
+// 1/2 y 2/3 del caso): con una sola, la M de la posicion perdida podria ser
+// igual a la anterior y el movimiento no se veria.
+TEST(Unfold, ResetWithOutputInFlight)
+{
+    REQUIRE_RUN();
+    ASSERT_TRUE(R.err_sim.empty()) << R.err_sim;
+    ASSERT_GT(R.cs.n_out, 0u);
+    for (const std::size_t k : {R.cs.n_out / 3, R.cs.n_out / 2, 2 * R.cs.n_out / 3}) {
+        const long close_cycle = R.sch.in_cycle[static_cast<std::size_t>(R.cs.close[k])];
+        for (const long d : {0L, 1L, 2L, 3L}) {
+            expect_reset_run(R, static_cast<std::size_t>(close_cycle + d));
+        }
+    }
+}
+
 // Los chequeos de rango (P5) tienen que disparar con una muestra valida fuera de
 // su ancho, y no con los extremos del rango ni con basura fuera de rango cuando
 // i_valid = 0. Sin esto, un chequeo mas laxo que el ancho del RTL pasaria igual:

@@ -45,8 +45,14 @@
 //   4. salida        M[AF] = sat(round(P / 2^s)), o_err, P de depuracion
 // Los datos de cada registro se cargan solo con su valid (clock enable): entre
 // salidas validas o_m, o_err y el P de depuracion quedan quietos. El vm compara
-// todos los ciclos, asi que el RTL tiene que hacer lo mismo. Sin reset: todo
-// arranca en 0, como en la FFT y en cordic_mag.
+// todos los ciclos, asi que el RTL tiene que hacer lo mismo. Todo arranca en 0,
+// como en la FFT y en cordic_mag.
+//
+// i_rst (sincronico, activo alto; decision F9 de doc/diseno_fft2d.md): borra el
+// contador de bobinas y los cuatro valid; lo que estaba en vuelo se pierde y la
+// primera muestra valida despues abre una posicion nueva. Los registros de
+// datos no se resetean; la etapa 4 no carga en el ciclo del reset (CE = v3 &&
+// !i_rst), asi o_m y o_err no se mueven sin o_valid. Igual que rtl/unfold.v.
 //
 // LATENCY, con la convencion de la FFT (gtest LatencyMatchesFormula): si la
 // muestra que cierra la posicion se pone antes del sim.cycle() numero c, o_valid
@@ -187,6 +193,7 @@ public:
     unfold_model() = default;
 
     // --------------------------------------------------------------- puertos
+    rtl::InPort<bit_t>  i_rst;                        // sincronico, activo alto: contador y valid
     rtl::InPort<bit_t>  i_valid;
     rtl::InPort<bit_t>  i_last;                       // ultima bobina de la posicion
     rtl::InPort<word_t> i_a_re;                       // NB_A bits con signo
@@ -243,6 +250,7 @@ public:
 
     void init() override
     {
+        i_rst   = bit_t(false);
         i_valid = bit_t(false);
         i_last  = bit_t(false);
         i_a_re  = word_t(0);
@@ -352,9 +360,12 @@ public:
             d3_r.i   = d2_r.o;
         }
 
-        // Etapa 4: redondeo de s = D - G bits y saturacion a NB_M bits.
-        v4_r.i = v3_r.o;
-        if (v3_r.o.to_bool()) {
+        // Etapa 4: redondeo de s = D - G bits y saturacion a NB_M bits. No carga
+        // en el ciclo del reset (o_m quieto sin o_valid).
+        const bool rst = i_rst.value().to_bool();
+        const bool ce4 = v3_r.o.to_bool() && !rst;
+        v4_r.i = bit_t(ce4);
+        if (ce4) {
             const int s = static_cast<int>(d3_r.o) - G;
             err4_r.i = err3_r.o;
             for (int a = 0; a < AF; ++a) {
@@ -364,6 +375,15 @@ public:
                 pd_re_r[k].i = p_re_r[k].o;
                 pd_im_r[k].i = p_im_r[k].o;
             }
+        }
+
+        // Reset sincronico: el contador de bobinas y los valid (los datos que se
+        // cargaron arriba con su clock enable quedan, como en el RTL).
+        if (rst) {
+            cnt_r.i = 0;
+            v1_r.i  = bit_t(false);
+            v2_r.i  = bit_t(false);
+            v3_r.i  = bit_t(false);
         }
 
         ++cycle_;

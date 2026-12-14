@@ -23,6 +23,13 @@
 // por posicion cerrada, cada una LATENCY ciclos despues de la muestra que la
 // cerro, y o_m y o_err iguales al Python (m_ref.bin, close_ref.bin). La
 // verificacion completa es el gtest.
+//
+// RST_CYCLE (UNFOLD_RST_CYCLE, default 0 = sin reset): el estimulo corre hasta
+// el ciclo RST_CYCLE - 1; en RST_CYCLE va i_rst = 1 CON i_valid = 1 (la entrada
+// de ese ciclo, que el reset descarta: asi el reset tiene que borrar el
+// contador de bobinas aunque llegue una muestra) y desde RST_CYCLE + 1 el
+// estimulo entero otra vez. El chequeo cuenta solo lo que sale despues del
+// reset; lo de antes queda en los vectores y el vm lo compara igual.
 
 #include "unfold_tb.hpp"
 #include "unfold_stimulus.hpp"
@@ -43,6 +50,10 @@ namespace unfold_tb {
 using unfold::AF;
 using unfold::word_t;
 namespace stim = unfold_stimulus;
+
+#ifndef UNFOLD_RST_CYCLE
+#define UNFOLD_RST_CYCLE 0
+#endif
 
 tb_args parse_args(int argc, char** argv)
 {
@@ -91,8 +102,17 @@ void run_tb(const tb_args& args)
         throw std::runtime_error(cs.dir + ": " + mismatch + ": " + stim::regen_hint());
     }
 
-    const stim::Schedule sch = stim::build(cs, static_cast<std::size_t>(args.n_cycles));
-    const std::size_t n_cycles = args.n_cycles > 0 ? static_cast<std::size_t>(args.n_cycles) : sch.cycles.size();
+    // Con reset: la corrida entera arranca en t0 = RST_CYCLE + 1 (antes, el mismo
+    // estimulo cortado en RST_CYCLE).
+    const long rst_at = UNFOLD_RST_CYCLE;
+    if (rst_at < 0) {
+        throw std::runtime_error("RST_CYCLE tiene que ser >= 0");
+    }
+    const std::size_t t0 = rst_at > 0 ? static_cast<std::size_t>(rst_at) + 1 : 0;
+    const std::size_t min_run = args.n_cycles > static_cast<int>(t0) ? static_cast<std::size_t>(args.n_cycles) - t0 : 0;
+    const stim::Schedule sch = stim::build(cs, min_run);
+    const stim::Schedule pre = stim::build(cs, t0);   // el mismo estimulo, para los ciclos antes del reset
+    const std::size_t n_cycles = args.n_cycles > 0 ? static_cast<std::size_t>(args.n_cycles) : t0 + sch.cycles.size();
 
     rtl::ClockDomain     clk;
     unfold::unfold_model dut;
@@ -112,6 +132,7 @@ void run_tb(const tb_args& args)
         vectors.add_in_port("i_u_im_" + std::to_string(a), dut.i_u_im[a]);
     }
     vectors.add_in_port("i_d", dut.i_d);
+    vectors.add_in_port("i_rst", dut.i_rst);
 
     vectors.add_out_port("o_valid", dut.o_valid);
     vectors.add_out_port("o_err",   dut.o_err);
@@ -122,25 +143,37 @@ void run_tb(const tb_args& args)
 
     std::cout << "[unfold_tb] " << cs.dir << ": muestras = " << cs.n << ", posiciones = " << cs.n_out
               << ", GAP_PCT = " << stim::GAP_PCT << ", n_cycles = " << n_cycles
-              << (args.n_cycles > 0 ? "" : " (automatico)") << "\n";
+              << (args.n_cycles > 0 ? "" : " (automatico)") << ", rst_cycle = " << rst_at << "\n";
 
-    std::size_t n_valid = 0, n_late = 0, n_bad = 0, n_err = 0;
+    std::size_t n_valid = 0, n_late = 0, n_bad = 0, n_err = 0, n_valid_pre = 0;
     long first_valid = -1, last_valid = -1;
     std::string first_err;
 
     for (std::size_t c = 0; c < n_cycles; ++c) {
-        stim::drive(dut, sch.cycles[c]);
+        const bool rst = rst_at > 0 && c == static_cast<std::size_t>(rst_at);
+        if (c < t0) {
+            stim::Cycle in = pre.cycles[c];
+            if (rst) in.valid = true;     // con valid: el reset tiene que mandar
+            stim::drive(dut, in);
+        }
+        else {
+            stim::drive(dut, sch.cycles[c - t0]);
+        }
+        dut.i_rst = unfold::bit_t(rst);
 
         sim.cycle();
         vectors.sample(sim);
 
-        if (dut.o_valid.value().to_bool()) {
+        if (dut.o_valid.value().to_bool() && c < t0) {
+            ++n_valid_pre;
+        }
+        else if (dut.o_valid.value().to_bool()) {
             const std::size_t k = n_valid++;
             if (first_valid < 0) first_valid = static_cast<long>(c);
             last_valid = static_cast<long>(c);
             n_err += dut.o_err.value().to_bool() ? 1 : 0;
             if (k < cs.n_out) {
-                const long in = sch.in_cycle[static_cast<std::size_t>(cs.close[k])];
+                const long in = sch.in_cycle[static_cast<std::size_t>(cs.close[k])] + static_cast<long>(t0);
                 if (static_cast<long>(c) != in + unfold::LATENCY && n_late++ == 0 && first_err.empty()) {
                     first_err = "salida " + std::to_string(k) + " en el ciclo " + std::to_string(c) +
                                 ", la muestra que cierra entro en el " + std::to_string(in);
@@ -191,6 +224,7 @@ void run_tb(const tb_args& args)
     report_file << "LATENCY     : " << unfold::LATENCY << " (N_STAGES - 1)\n";
     report_file << "GAP_PCT     : " << stim::GAP_PCT << "\n";
     report_file << "GAP_SEED    : " << stim::GAP_SEED << "\n";
+    report_file << "RST_CYCLE   : " << rst_at << (rst_at > 0 ? " (la corrida chequeada arranca en el ciclo siguiente)" : " (sin reset)") << "\n";
     report_file << "\n";
 
     report_file << "case.txt\n";
@@ -203,6 +237,7 @@ void run_tb(const tb_args& args)
     report_file << "results\n";
     report_file << "-------\n";
     report_file << "inputs      : " << cs.n << " muestras (huecos antes de la ultima: " << sch.idle_before_last << ")\n";
+    report_file << "valid antes del reset: " << n_valid_pre << "\n";
     report_file << "first_valid : " << first_valid << "\n";
     report_file << "last_valid  : " << last_valid << "\n";
     report_file << "n_valid     : " << n_valid << " (esperadas " << cs.n_out << ")\n";

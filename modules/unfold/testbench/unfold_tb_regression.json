@@ -51,6 +51,13 @@
       "vec_gen": { "seed": 24, "d": "rand", "d_junk": true, "parts": ["dsweep:4", "rand:60", "corner", "sat:40", "ties:40"],
                    "faults": ["drop:2", "dup:2"] } },
     { "name": "g0", "VEC_DIR": "testbench/vec/g0", "G": 0, "NB_D": 5, "GAP_PCT": 20, "GAP_SEED": 23,
-      "vec_gen": { "seed": 23, "d": "rand", "d_junk": true, "parts": ["dsweep:3", "sat:40", "ties:40", "corner"] } }
+      "vec_gen": { "seed": 23, "d": "rand", "d_junk": true, "parts": ["dsweep:3", "sat:40", "ties:40", "corner"] } },
+    { "name": "def_rand_rst", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 1203 },
+    { "name": "def_rand_rst_d0", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 802 },
+    { "name": "def_rand_rst_d1", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 803 },
+    { "name": "def_rand_rst_d2", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 804 },
+    { "name": "def_rand_rst_d3", "VEC_DIR": "testbench/vec/def_rand", "GAP_PCT": 30, "GAP_SEED": 1, "RST_CYCLE": 805 },
+    { "name": "af3_rst", "VEC_DIR": "testbench/vec/af3", "AF": 3, "ROUND_CONV": 1, "GAP_PCT": 20, "GAP_SEED": 13,
+      "RST_CYCLE": 1041 }
   ]
 }
