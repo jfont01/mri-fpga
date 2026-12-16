@@ -62,6 +62,30 @@ Verificadas en simulación:
 - **La salida sale en orden bit-reversed** (en la `fft2d`, en los dos ejes). U'' se guarda en ese mismo orden, así que el MAC no necesita reordenar; la imagen final sí, en el PS o con direcciones en el escritor (§4.11).
 - **Formato en los puertos:** complejos empaquetados `{imag[15:0], real[15:0]}` en 32 bits, igual que U'' y que la convención de AXI-Stream para I/Q.
 
+### 5.1 Las FIFO de frontera de la `fft2d` (propuesta del 2026-12-15, ⏳ que la apruebe Julián)
+
+Es el paso 1 del plan antes de la placa ([estado](estado.md), Integración PS–PL). No toca el *block design*: son dos módulos RTL con su modelo y su regresión; el BD llega con v1, armado por tcl. Especificación ciclo a ciclo, verificada con una referencia en Python (`~/mri-fpga-wip/fifo_spec.py`, fuera del repo) con `tvalid` y `tready` aleatorios.
+
+**`row_fifo`** (entre el MM2S y la `fft2d`): solo suelta una fila cuando la tiene entera, y entonces la suelta seguida.
+
+- Parámetros: `NB = 32`, `ROW = 1024`, `ROWS = 2` (2048 muestras, 2 RAMB36), `TLAST_EVERY = 1024·512` (0 = no controla `tlast`).
+- Puertos: `i_clock`, `i_rst`, `s_axis_tdata/tvalid/tready/tlast`, `o_data`, `o_valid`, `o_err` (pegajoso).
+- `tready` registrado: vale 1 si la ocupación, contando la escritura de este ciclo, es menor que 2048. Vale 0 durante el reset y el ciclo siguiente.
+- Arranca la lectura de una fila cuando le falta a lo sumo una muestra a la fila en curso y hay una fila entera escrita y no reservada. Así no hay burbuja entre filas seguidas.
+- BRAM con registro de salida (latencia de lectura 2).
+- `o_err` se prende si llega `tlast` fuera del final de una bobina.
+- El reset borra punteros, contadores y `o_err`.
+- Verificado en Python: las filas salen siempre enteras y en orden; la tasa de salida es la de entrada (0,80; 0,63; 0,30 y 0,997 con `tvalid` siempre en 1); latencia de 4 ciclos desde la última muestra aceptada de la fila; sin burbujas entre filas; el error de `tlast` se detecta.
+
+**`out_fifo`** (entre la `fft2d`, que no tiene *backpressure*, y el S2MM):
+
+- Parámetros: `NB = 32`, `DEPTH = 4096` (4 RAMB36; 16 KiB, 20,5 µs a 200 MHz de margen ante pausas del S2MM), `TLAST_EVERY` (0 = sin `tlast`).
+- Puertos: `i_clock`, `i_rst`, `i_data`, `i_valid`, `m_axis_tdata/tvalid/tready/tlast`, `o_err` (pegajoso, desborde).
+- Escribe cada `i_valid`. Si está llena, la muestra se pierde y se prende `o_err`.
+- BRAM de latencia 2 más un *skid* de 4 lugares. Las lecturas se lanzan por crédito: se lanza una si lo que hay en el *skid* más lo que está en vuelo es menor que 4.
+- `tvalid`, `tdata` y `tlast` registrados; `tlast` se cuenta al lanzar la lectura.
+- Verificado en Python: orden y `tlast` correctos; tasa completa (2000 muestras en 2000 ciclos); primera salida 4 ciclos después de la primera entrada; el desborde se detecta.
+
 ## 6. Decisiones de sistema pendientes
 
 *Diagrama de la arquitectura objetivo (2026-11-18): [`doc/arquitectura_objetivo.drawio`](arquitectura_objetivo.drawio): dominios PS y PL, interfaces (HP0 y HP1 para lecturas, HP3 para escrituras, HPM0_LPD para AXI-Lite, pl_clk0, IRQ), regiones de la DDR, los dos SmartConnect, los tres DMA, `fft2d` (2 núcleos por pasada y el corner-turn por decidir), `coil_reorder`, `unfold` × 2, `mag_mux`, `cordic_mag`, memorias en chip y el estado de cada bloque. Los nombres `sense_pl_top`, `sense_ctrl`, `coil_reorder` y `mag_mux` son propuestos.*

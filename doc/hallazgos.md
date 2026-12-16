@@ -165,6 +165,14 @@ Con datos de fastMRI (4 cortes, R = 2, 8 virtuales) y mapas RSS del centro del k
 
 *Cómo se vio:* NRMSE y g por región (solape / objeto sobre aire) y una realización de ruido puro con las mismas muestras para separar el ruido. *Consecuencia:* mapas RSS **con máscara** (λ > 0, H25); ESPIRiT no hace falta para R = 2. *Detalle:* [teoria_sense §6](teoria_sense.md).
 
+**H43. Con un umbral relativo al máximo, la máscara de los mapas se queda con bandas de fantasmas en PE cuando el objeto es chico. Alcanza con quedarse con la componente conexa del máximo** (2026-12-15)
+En la población completa de fastMRI (394 cortes, R = 2, c = 24), la máscara de §6.3 (τ = 0,05, d = 8) da una mediana de NRMSE de 3,0 %, pero colas de hasta 40 % y g p99 de hasta 8,4. Todos esos casos son de un solo estudio, `AXFLAIR_201_6002979`, cortes 9 y 11 a 15. Los fantasmas en PE del FLAIR, en la RSS de baja resolución, llegan al 16 % del máximo cuando el objeto es chico (el máximo baja). Quedan dentro de la máscara como islas separadas del objeto, y donde caen a medio FOV de él, SENSE intenta separar objeto de fantasma.
+- Subir τ a 0,10 los saca, pero corta bordes oscuros del objeto en 17 cortes.
+- Bajar τ a 0,02 no corta nada, pero los fantasmas se pegan al objeto.
+- Quedarse con la componente conexa que contiene el máximo los saca sin tocar τ. Con d = 16: g p99 peor 2,51, NRMSE peor 11,4 % (ruido de los cortes de arriba, con g = 1), y 4 cortes con corte, a lo sumo 0,08 % de la energía.
+
+*Cómo se vio:* cortes ordenados por NRMSE y por g; la RSS de baja resolución con los contornos de τ = 0,05 y 0,10 y el perfil por columna; un segundo barrido con y sin la componente del máximo. A resolución completa el objeto es una sola pieza en los 394 cortes. *Consecuencia:* propuesta de regla nueva ($\tau = 0{,}05$, componente del máximo, $d = 16$), ⏳ que la apruebe Julián. *Detalle:* [teoria_sense §6.6](teoria_sense.md).
+
 **H31. La parte imaginaria del MAC llega a 2^34: el acumulador necesita 36 bits, no 35** (2026-11-16)
 En un producto complejo de 16 × 16 bits, ur·ai + ui·ar vale +2^31 exacto cuando las cuatro son −2^15; la parte real no pasa de 2^31 − 2^15. Con 8 bobinas, P_im llega a 2^34. La "cota refinada" de 35 bits (§4.9, 2026-10-21) solo valía para la parte real. Se vio recorriendo las 16 combinaciones de extremos en NumPy, al preparar los anchos de D2.
 *Consecuencia:* P de 36 bits a la entrada del redondeo (en el DSP48E2 sobra: acumula en 48). *Detalle:* [04 §4.9 y §4.13](04_precision.md).

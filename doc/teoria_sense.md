@@ -238,9 +238,63 @@ Cortes: `AXT2_209` (3 T), `AXFLAIR_200` (3 T), `AXT1POST_205` (1,5 T) y `AXT1_20
   - El ruido solo explica 1,2–2,5 % (con g ≈ 1, es el √2 de medir la mitad).
 - **ESPIRiT:** no lo probé (`sigpy` no está en el venv). Con R = 2, FOV completo y g ≈ 1, le queda poco para mejorar: a lo sumo, el error de los mapas en el solape, que no separé del resto. Su otra ventaja es la máscara automática, por autovalores. Queda como comparación opcional.
 - ⏳ **Pendiente:**
-  - elegir τ, d y c con la población completa (394 cortes), no con 4;
+  - ~~elegir τ, d y c con la población completa (394 cortes), no con 4~~ → hecho en §6.6 (⏳ que Julián apruebe la regla);
   - medir el costo en el A53 (estimación inicial: ~79 Mflop, decenas de ms);
   - un caso con movimiento entre la calibración y las tramas (la máscara dilatada da margen; no está medido).
+
+### 6.6 Población completa (2026-12-15, NumPy, 394 cortes)
+
+Dos estudios, con el mismo flujo de §6.5 (todo en `double`, la grilla del hardware, SENSE con $R = 2$ y $\lambda = 10^{-4}$ en forma cerrada, verificada contra `unfold_ref.py` con un residuo de $10^{-15}$):
+
+- `smaps_population_study.py`: todas las combinaciones de $c \in \{16, 24, 32\}$, $\tau \in \{0{,}02;\ 0{,}05;\ 0{,}10\}$ y $d \in \{0, 4, 8, 16\}$, más la variante sin máscara (4075 s con 3 procesos);
+- `smaps_components_study.py`: $c = 24$, con y sin quedarse con la componente conexa que contiene el máximo de la RSS de baja resolución (1489 s).
+
+Scripts, CSV y la figura de los casos raros en `~/mri-fpga-wip/smaps/` (fuera del repo, por el DUA de fastMRI).
+
+**El objeto de evaluación** es la RSS completa suavizada ($\sigma = 4$ px) por encima del aire (media más 8 desvíos) y del 5 % del máximo, con los huecos rellenos. A resolución completa es **una sola pieza en los 394 cortes** (contando las componentes de más del 1 % de la mayor).
+
+**Métricas nuevas:**
+
+- *corte*: fracción de los píxeles del objeto que quedan afuera de la máscara. Ahí el mapa vale cero, así que el píxel sale negro y lo que tenía se pliega sobre su compañero;
+- *energía cortada*: la misma fracción, pesada con el cuadrado de la RSS.
+
+Todas las filas son con $c = 24$. NRMSE en %, contra la RSS completa, adentro del objeto.
+
+| Máscara | Cortes con corte | Corte máx. (píxeles / energía) | NRMSE mediana / p95 / máx. | g p99: mediana / p95 / máx. | g máx.: mediana / máx. |
+|---|---|---|---|---|---|
+| Sin máscara | — | — | 5,24 / 13,50 / 47,86 | 3,32 / 7,79 / 12,88 | 4,23 / 18,45 |
+| τ = 0,05, d = 8 (la de §6.5) | 15 | 0,70 % / 0,31 % | 3,01 / 7,62 / 39,90 | 1,07 / 1,23 / 8,43 | 1,15 / 10,77 |
+| τ = 0,05, d = 16 | 3 | 0,25 % / 0,08 % | 3,02 / 7,65 / 44,02 | 1,10 / 1,54 / 8,49 | 1,39 / 10,77 |
+| τ = 0,02, d = 16 | 0 | — | 3,11 / 8,71 / 47,86 | 1,36 / 4,55 / 10,16 | 2,40 / 17,47 |
+| τ = 0,10, d = 16 | 17 | 1,48 % / 0,92 % | 3,02 / 7,61 / 11,44 | 1,07 / 1,18 / 1,40 | 1,13 / 3,37 |
+| **τ = 0,05, componente del máximo, d = 16 (propuesta)** | **4** | **0,31 % / 0,08 %** | **3,02 / 7,38 / 11,44** | **1,10 / 1,40 / 2,51** | **1,38 / 6,22** |
+| τ = 0,05, componente del máximo, d = 8 | 15 | 2,18 % / 0,31 % | 3,01 / 7,38 / 11,44 | 1,07 / 1,21 / 2,03 | 1,15 / 6,01 |
+| τ = 0,02, componente del máximo, d = 16 | 0 | — | 3,07 / 7,81 / 47,86 | 1,33 / 3,72 / 8,43 | 2,28 / 14,35 |
+
+**Qué se ve:**
+
+- **La mediana no se mueve** (3,0 %, contra 5,2 % sin máscara): lo de §6.5 vale para la población. Lo que cambia entre las variantes son las colas.
+- **Los peores casos son un solo estudio, `AXFLAIR_201_6002979`, cortes 9 y 11 a 15** (H43). Es un FLAIR con fantasmas en PE fuertes. En los cortes de arriba el objeto es chico (1–15 % del FOV), así que el máximo baja y los fantasmas, en la imagen de baja resolución, pasan el 5 % del máximo: en el corte 15 llegan al 16 %. La máscara se los queda, y donde caen a medio FOV del objeto SENSE intenta separar objeto de fantasma: g de 7 a 11 y NRMSE de hasta el 40 %. Sin esos cortes, τ = 0,05 y d = 8 tendrían colas como las de la propuesta.
+- **Los cortes con corte son de dos estudios T1 pre-contraste** (`AXT1PRE_200_6002079` y `AXT1PRE_210_6001675`): bordes del objeto oscuros (señal baja en el cuero cabelludo y una muesca en la línea media) que en baja resolución quedan bajo el 5 %. Es poca energía: como máximo 0,31 % con d = 8 y 0,08 % con d = 16.
+- **τ = 0,02** no corta nada, pero agranda la máscara hasta tocar las bandas de fantasmas en más estudios: g p95 de 4 a 5.
+- **τ = 0,10** limpia los fantasmas pero corta 17 cortes, hasta el 0,92 % de la energía.
+- **La componente del máximo** saca las islas de fantasmas sin subir τ: el objeto es una sola pieza a resolución completa, y la componente que contiene el máximo de la RSS de baja resolución es siempre la del objeto. La máscara a τ = 0,05 tiene más de una componente en 9 de 394 cortes (con τ = 0,10, en 3). En uno solo de ellos (`AXT1PRE_200_6002079`, corte 15) la segunda componente era un pedazo oscuro del objeto, despegado a baja resolución: con d = 8 se pierde el 2,18 % de los píxeles (0,29 % de la energía); con d = 16 la dilatación lo recupera casi entero (0,31 % y 0,01 %).
+- **Los NRMSE de 9 a 11 % que quedan** son los cortes de más arriba (el 15 de cada estudio, el objeto en el 0,1–2 % del FOV), con g = 1,00: es ruido, no SENSE. Con R = 1 y los mismos mapas ya dan 5–6,5 %.
+- **c:** con τ = 0,05, c = 16 empeora la mediana 0,2 puntos (3,22–3,23 %) y c = 32 la mejora 0,05 (2,96–2,97 %) pero corta más cortes (6 y 15, según d). Se queda **c = 24**.
+
+**Propuesta (⏳ Julián):** la regla de la máscara pasa a ser
+
+$$
+M = \operatorname{dil}_d\Big(\operatorname{comp}_{\max}\big(\operatorname{fill}(\mathrm{RSS}_{\text{baja}} > \tau \cdot \max \mathrm{RSS}_{\text{baja}})\big)\Big)
+$$
+
+con $\tau = 0{,}05$, $d = 16$ y $c = 24$. En palabras: umbral al 5 % del máximo de la RSS de baja resolución, huecos rellenos, **la componente conexa que contiene el máximo**, y dilatada 16 píxeles. Contra la de §6.5: el g p99 peor pasa de 8,43 a 2,51, el NRMSE peor de 39,9 a 11,4 %, y los cortes con corte de 15 a 4 (energía cortada máxima de 0,31 a 0,08 %).
+
+**No verificado:**
+
+- que un objeto de verdad partido en dos (otra anatomía, dos piernas) funcione con la componente del máximo: con cerebro no pasa. Para otro caso habría que quedarse con las componentes de más de una fracción del máximo, no con una sola;
+- ESPIRiT, que arma la máscara por autovalores y no tendría este problema (sigue sin probar, §6.5);
+- el costo de `label` en el A53, si algún día los mapas pasan al PS (en la PC es despreciable).
 
 ## 7. Nuestros números
 
